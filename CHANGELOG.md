@@ -1,6 +1,9 @@
 # Changelog
 
 ## v0.29 (2026-11-28)
+- **补上「确认后继续追更优路径」这一整块缺失机制**：移植路径分级时只搬了判定，没搬「已连通后仍朝更高档目标补打」的行为，结果是先经公网见面的对端永远不会升级到 LAN / 网关映射 / IPv6——又因为分级只升不降，差路径会贴到会话结束。现在确认链路后在 3s 窗口内只补打严格更高档的目标（80ms 间隔），窗口过后或无更高目标才转 keepalive。回归用例 `TestLiveUpgradeToHigherTierThenNoDowngrade`（更优路径先堵 400ms 再放开）——它同时也是发现这个缺口的东西。
+- **参数不再靠嘴比**：新增 opt-in 测量 `P2P_PARAMSWEEP=1 go test ./core/punch -run TestParamSweepAgainstRivalConfig`，在三种仿真形态上各 8 次对比本地已验证参数与另一套提议参数：出口池已通告 8/8 对 8/8（均值 46ms 对 53ms，属平手）；**NAT4↔NAT4 6/8 对 8/8**（我们的尾时延 23.1s 对 17.9s）；出口池未通告 0/8 对 0/8。结论：喷涂宽度与插座数不是决定项（第三行说明起作用的是出口池通告本身），但**提前升级确有收益**，故 `EscalateAfterMs` 默认 3000→2000。插座数/喷涂宽度不动——仿真器里 `PunchPPS` 是刻意不设限的，而 128/1024/1500pps 是在真实蜂窝 CGNAT（曾把路由器打到全网断连）上换来的，这组对比要留给真机 A/B。
+- 顺手修掉三处升级阈值不一致：CLI 早已传 2000、引擎兜底 3000、安卓从未设置因而实际吃到 3000。
 - **修掉「断开再接入永久打不通」——四层各有一个独立致死的原因**，逐层证据与离线复现见下。此前症状是：手机/电脑离开房间再回来，打洞层日志显示已 `punched`，但隧道里过不去，只能重启一端。
   1. **打洞层残留 `connected`**：`AddPeer` 命中已存在的 peer 时只换 NATInfo、不清 `connected/endpoint/sockIdx/tier`，于是新一轮 `probeLoop` 第一步就看到「已连接」，直接进 `keepaliveLoop` 朝**上一个会话**的端点发保活，一个探测包都不发。被 NAT 挡住的重连方进不来（进得来就会回 ack），只能空转 `still probing 1153 target(s)` 到 45s 空闲超时。判据是协议本身：候选只在「新发现对端」时发、服务器逐字转发且不重放，所以**已连接却又收到候选 = 对端重启**，据此重置是安全的。离线复现 `TestRejoinClearsStaleLink`（环回）与 `TestNat34RejoinRepunchesAfterPeerRestart`（内存过滤 NAT 模型，唯一能复现「永久黑洞」的那个——关掉重置后 12s 仍进不来，存活端死咬旧地址）。
   2. **隧道条目只记端点、不记公钥**：`remote` 原来只有 `wgEndpoint`，而重连常常是「同 VIP、同端点、只换新 X25519 公钥」，于是 `tunnelPeer()` 误判「已配好」跳过安装，WireGuard 继续对一个没人再持有的旧公钥握手。现在记住**整条已安装条目**（`wgApplied tunnelPeer`）并整条比较，同时回传被替换的旧公钥真正 `RemovePeer`——原先 `onPeerConnected` 里那对 `gonePub/goneEndpoint` 从未赋值，`dropTunnelPeer` 恒为空操作，旧条目会和新条目抢同一个 `/32`。

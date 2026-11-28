@@ -13,7 +13,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -25,8 +25,11 @@ jobs:
       - name: vet
         run: go vet ./...
 
+      # The simulated-network suites are the long pole: they measure collision
+      # probability, so each trial runs a real punching loop, and the race
+      # instrumentation multiplies the cost of every round.
       - name: test (race detector)
-        run: go test -race -timeout 25m ./...
+        run: go test -race -timeout 40m ./...
 
       - name: cross-compile server/client for linux and windows
         env:

@@ -55,6 +55,18 @@ const ackCorrelationWindow = 10 * time.Second
 // signalling messages against noticing a carrier re-dial inside a human timescale.
 const refreshAnchorEvery = 10 * time.Second
 
+// After a direct link is confirmed on a lesser path, the engine keeps firing ONLY
+// the strictly better targets for this long, at this interval. Without it a peer
+// that met first on the public mapping never learns that a LAN or gateway-mapped
+// path had opened, because a connected peer stops probing altogether -- and the
+// route never downgrades, so the lesser path sticks for the life of the session.
+// The window bounds the cost: once it passes, the link keeps its ordinary
+// keepalive and no upgrade traffic is spent.
+const (
+	upgradeProbeWindow   = 3 * time.Second
+	upgradeProbeInterval = 80 * time.Millisecond
+)
+
 // Punch drives hole punching for a set of remote peers over one or more shared
 // UDP sockets.
 type Punch struct {
@@ -543,6 +555,10 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 	}
 	pace := time.Second / time.Duration(pps)
 	nextSend := time.Now()
+	// maxTier is the best path this plan can reach; confirmedAt starts the bounded
+	// window in which an already-connected peer keeps probing better paths.
+	maxTier := maxPlannedTier(punchEps)
+	var confirmedAt time.Time
 	for {
 		if p.stopped() {
 			return
@@ -553,9 +569,28 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 		default:
 		}
 		connected, transport := p.Connected(id)
+		upgrading := false
+		var upgradeEps []Endpoint
 		if connected && transport == StatePunched {
-			p.keepaliveLoop(id, stop)
-			return
+			cur := routeTier(tierNone)
+			if ps := p.peer(id); ps != nil {
+				ps.mu.Lock()
+				cur = ps.tier
+				ps.mu.Unlock()
+			}
+			if cur < maxTier {
+				if confirmedAt.IsZero() {
+					confirmedAt = time.Now()
+				}
+				if time.Since(confirmedAt) < upgradeProbeWindow {
+					upgradeEps = filterHigherTierEndpoints(punchEps, cur)
+					upgrading = len(upgradeEps) > 0
+				}
+			}
+			if !upgrading {
+				p.keepaliveLoop(id, stop)
+				return
+			}
 		}
 		if !spraying && !escalated && time.Since(start) > escalateAfter {
 			escalated = true
@@ -570,6 +605,7 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				replanned = append(replanned, nt[i])
 			}
 			punchEps = replanned
+			maxTier = maxPlannedTier(punchEps)
 			p.logf("peer %s: cone-classified peer not connected after %s, escalating to hard plant+spray", id.String()[:8], escalateAfter)
 		}
 		wait := interval
@@ -581,8 +617,17 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 			replanned := punchEps[:0]
 			replanned = append(replanned, nt...)
 			punchEps = replanned
+			maxTier = maxPlannedTier(punchEps)
 		}
 		eps := punchEps
+		if upgrading {
+			// Only the better paths, and more often than the full sweep, so an
+			// opening window on the peer's side is noticed within a round trip.
+			eps = upgradeEps
+			if wait > upgradeProbeInterval {
+				wait = upgradeProbeInterval
+			}
+		}
 		nextSend = time.Now()
 		for _, ep := range eps {
 			if p.stopped() {

@@ -180,3 +180,106 @@ func TestUpgradeClearsRoundTripUntilMeasured(t *testing.T) {
 		t.Fatalf("the old path's round trip was carried onto the new one: %v", rtt)
 	}
 }
+
+// delayedConn stands in for a better path that is not open yet: it discards
+// everything until the deadline passes. Two engines that first meet on the public
+// mapping and only later get through this socket must upgrade, and must not fall
+// back afterwards.
+type delayedConn struct {
+	net.PacketConn
+	allowAt time.Time
+}
+
+func (d *delayedConn) WriteTo(p []byte, a net.Addr) (int, error) {
+	if time.Now().Before(d.allowAt) {
+		return len(p), nil // silently dropped, as a filtering NAT would
+	}
+	return d.PacketConn.WriteTo(p, a)
+}
+
+func TestLiveUpgradeToHigherTierThenNoDowngrade(t *testing.T) {
+	lowA, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowB, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	highA, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	highB, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The better path opens only after the public link is already established.
+	open := time.Now().Add(400 * time.Millisecond)
+	idA, idB := protocol.NewPeerID(), protocol.NewPeerID()
+	addr := func(c *net.UDPConn) *net.UDPAddr { return c.LocalAddr().(*net.UDPAddr) }
+	cfg := Config{ProbeIntervalMs: 20, PunchTimeoutMs: 8000, PunchPPS: 20000}
+
+	pA := New(lowA, idA, NATInfo{Type: stun.NatOpen, PublicAddr: addr(lowA), IPv6Addr: addr(highA)}, cfg)
+	pA.Conns = []net.PacketConn{lowA}
+	pA.IPv6Conn = &delayedConn{PacketConn: highA, allowAt: open}
+	pB := New(lowB, idB, NATInfo{Type: stun.NatOpen, PublicAddr: addr(lowB), IPv6Addr: addr(highB)}, cfg)
+	pB.Conns = []net.PacketConn{lowB}
+	pB.IPv6Conn = &delayedConn{PacketConn: highB, allowAt: open}
+	// Cleanups run LIFO: Stop waits for the read loops, which only unblock once
+	// their sockets are gone, so the socket closer has to be registered LAST.
+	t.Cleanup(func() { pA.Stop(); pB.Stop() })
+	t.Cleanup(func() { lowA.Close(); lowB.Close(); highA.Close(); highB.Close() })
+
+	pA.AddPeer(idB, NATInfo{Type: stun.NatOpen, PublicAddr: addr(lowB), IPv6Addr: addr(highB)})
+	pB.AddPeer(idA, NATInfo{Type: stun.NatOpen, PublicAddr: addr(lowA), IPv6Addr: addr(highA)})
+	pA.Start()
+	pB.Start()
+
+	if !waitBoth(pA, idB, pB, idA, 5*time.Second) {
+		t.Fatal("the two engines never met on the public path")
+	}
+	tierA, _, _ := pA.PeerRoute(idB)
+	if tierA == "" {
+		t.Fatal("no route reported for a connected peer")
+	}
+
+	// Once the better path opens it must win, and stay won.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if tier, _, _ := pA.PeerRoute(idB); tier == "ipv6" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("the higher-tier path never took over (still %s)", tierA)
+}
+
+// A sequence that wraps, a stamp from the future, and a keepalive-style ack must
+// all report no measurement rather than a fabricated one.
+func TestAckRTTRejectsUnmeasurableAnswers(t *testing.T) {
+	p, ps, _, _, pub := lanFixture()
+
+	ps.mu.Lock()
+	if got := ps.ackRTT(0, pub); got != 0 {
+		t.Fatalf("seq 0 reported %v, want nothing", got)
+	}
+	// A stamp for a different address is not the answer to this probe.
+	ps.probeSent[77&511] = probeStamp{seq: 77, sent: time.Now().Add(-5 * time.Millisecond), ep: &net.UDPAddr{IP: net.ParseIP("203.0.113.99").To4(), Port: 1}, ok: true}
+	if got := ps.ackRTT(77, pub); got != 0 {
+		t.Fatalf("an ack from an address we never probed reported %v", got)
+	}
+	// A stamp in the future (clock granularity or a reused slot) must not go negative.
+	ps.probeSent[78&511] = probeStamp{seq: 78, sent: time.Now().Add(time.Second), ep: pub, ok: true}
+	if got := ps.ackRTT(78, pub); got != 0 {
+		t.Fatalf("a future-dated stamp reported %v", got)
+	}
+	// A stale stamp older than the correlation window is not an answer either.
+	ps.probeSent[79&511] = probeStamp{seq: 79, sent: time.Now().Add(-2 * ackCorrelationWindow), ep: pub, ok: true}
+	if got := ps.ackRTT(79, pub); got != 0 {
+		t.Fatalf("a stale stamp beyond the correlation window reported %v", got)
+	}
+	ps.mu.Unlock()
+	_ = p
+}

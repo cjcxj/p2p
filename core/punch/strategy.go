@@ -576,6 +576,45 @@ func (t routeTier) String() string {
 
 // classifyPacketTier reports which path an inbound packet from ua arrived on.
 // sockIdx -1 is the dual-stack socket, reserved for the IPv6 path.
+// endpointTier is the class of path a planned target represents, so a sweep can
+// tell which targets could still beat the route already in use.
+func endpointTier(kind string) routeTier {
+	switch kind {
+	case "lan":
+		return tierLAN
+	case "ipv6":
+		return tierIPv6
+	case "upnp":
+		return tierUPnP
+	default:
+		return tierPublic
+	}
+}
+
+// filterHigherTierEndpoints keeps only the targets that would improve on cur.
+func filterHigherTierEndpoints(eps []Endpoint, cur routeTier) []Endpoint {
+	var out []Endpoint
+	for _, ep := range eps {
+		if endpointTier(ep.Kind) > cur {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
+// maxPlannedTier is the best path the current plan can possibly reach. When the
+// link already sits on it there is nothing left to upgrade to, and the engine can
+// stop spending packets on the question.
+func maxPlannedTier(eps []Endpoint) routeTier {
+	var best routeTier
+	for _, ep := range eps {
+		if t := endpointTier(ep.Kind); t > best {
+			best = t
+		}
+	}
+	return best
+}
+
 func classifyPacketTier(my, peer NATInfo, cfg Config, ua *net.UDPAddr, sockIdx int) routeTier {
 	if ua == nil {
 		return tierNone
