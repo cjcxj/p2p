@@ -408,3 +408,58 @@ func dumpTunnels(t *testing.T, tag string, a, b *Session) {
 	t.Logf("dump %s A:\n%s", tag, ta.Dump())
 	t.Logf("dump %s B:\n%s", tag, tb.Dump())
 }
+
+// publishSync delivers the same candidate as an anchor sync instead of a new
+// discovery: the message the engine emits while a peer stays unreachable.
+func publishSync(t *testing.T, from, to *Session) {
+	t.Helper()
+	m := protocol.Message{
+		Type:      protocol.MsgPunchSync,
+		PeerID:    from.id.String(),
+		TargetID:  to.id.String(),
+		Candidate: from.buildCandidate(),
+	}
+	if err := to.onSignaling(m); err != nil {
+		t.Fatalf("sync to %s: %v", to.vip, err)
+	}
+}
+
+// An anchor sync must leave an established tunnel entry alone. Treating it like a
+// restart made the two ends rebuild their WireGuard peers at loop rate -- the live
+// symptom was a peer entry removed and recreated every ~17ms while traffic was
+// flowing fine.
+func TestSDKAnchorSyncKeepsTunnelEntry(t *testing.T) {
+	a, b, _, _ := punchedPair(t)
+
+	a.mu.Lock()
+	peerID := b.id.String()
+	before := a.peers[peerID].wgApplied
+	beforeConnected := a.peers[peerID].connected
+	a.mu.Unlock()
+	if before.pub == "" || !beforeConnected {
+		t.Fatalf("setup: A has no live tunnel entry (%+v connected=%v)", before, beforeConnected)
+	}
+
+	publishSync(t, b, a)
+
+	a.mu.Lock()
+	after := a.peers[peerID].wgApplied
+	afterConnected := a.peers[peerID].connected
+	a.mu.Unlock()
+	if after != before {
+		t.Fatalf("an anchor sync rebuilt the tunnel entry: %+v -> %+v", before, after)
+	}
+	if !afterConnected {
+		t.Fatal("an anchor sync marked a live peer disconnected")
+	}
+
+	// The same payload as a candidate DOES mean a restart: that is what makes a
+	// rejoined peer under a new key get a fresh entry.
+	publishCandidate(t, b, a)
+	a.mu.Lock()
+	resynced := a.peers[peerID].wgApplied
+	a.mu.Unlock()
+	if resynced != (tunnelPeer{}) {
+		t.Fatalf("a candidate left the old entry in place: %+v", resynced)
+	}
+}

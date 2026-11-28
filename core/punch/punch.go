@@ -129,6 +129,11 @@ type peer struct {
 	// the packet it answers. 512 slots is more than one round of probes and the
 	// sequence wraps, so an old stamp can only ever be replaced, never trusted.
 	probeSent [512]probeStamp
+	// lastRefresh also lives on the peer, not on the probe loop: a loop restart
+	// used to reset it to the zero time, so two peers that re-plan each other
+	// could fire a refresh on every single round instead of once per window.
+	// That turned the anchor-sync path into a self-sustaining ping-pong.
+	lastRefresh time.Time
 }
 
 // probeStamp is one outbound probe awaiting its answer. ep is kept so an ack can
@@ -202,10 +207,38 @@ func (p *Punch) AddPeer(id protocol.PeerID, info NATInfo) {
 	ps.tier = tierNone
 	ps.rtt = 0
 	ps.probeSent = [512]probeStamp{}
+	ps.lastRefresh = time.Time{}
 	ps.mu.Unlock()
 	p.mu.Unlock()
 	p.wg.Add(1)
 	go p.probeLoop(id, stop)
+}
+
+// UpdatePeer refreshes what we know about a peer's addressing WITHOUT treating it
+// as a new session. It is the anchor-sync path: the same live peer reports that
+// its external address moved. AddPeer deliberately resets everything, because a
+// candidate means the peer newly discovered us; using it for a sync made each
+// side tear down a working link and immediately re-announce, which fed back into
+// the other side's restart at loop rate.
+func (p *Punch) UpdatePeer(id protocol.PeerID, info NATInfo) {
+	ps := p.peer(id)
+	if ps == nil {
+		p.AddPeer(id, info)
+		return
+	}
+	ps.mu.Lock()
+	prev := ps.info
+	connected := ps.connected
+	ps.info = info
+	moved := prev.PublicAddr == nil || info.PublicAddr == nil ||
+		prev.PublicAddr.String() != info.PublicAddr.String()
+	ps.mu.Unlock()
+	// A moved anchor only matters while nothing is carrying traffic: then the new
+	// address has to be tried. A live link keeps its route, and the tier rules
+	// decide whether the new address is worth switching to.
+	if moved && !connected {
+		p.restartPeer(id)
+	}
 }
 
 // RemovePeer drops a remote peer and stops its probe loop.
@@ -522,7 +555,6 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 	}
 	start := time.Now()
 	lastAnnounce := time.Time{}
-	lastRefresh := time.Time{}
 	round := 0
 	// Fail-safe escalation. A cellular symmetric NAT is flakily classified as
 	// cone on real networks (the second-destination probe sometimes repeats the
@@ -664,9 +696,17 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 		}
 		round++
 		// periodic activity heartbeat
-		if !connected && p.OnRefreshNeeded != nil && time.Since(lastRefresh) >= refreshAnchorEvery {
-			lastRefresh = time.Now()
-			go p.OnRefreshNeeded(id)
+		if !connected && p.OnRefreshNeeded != nil {
+			ps := p.peer(id)
+			ps.mu.Lock()
+			due := time.Since(ps.lastRefresh) >= refreshAnchorEvery
+			if due {
+				ps.lastRefresh = time.Now()
+			}
+			ps.mu.Unlock()
+			if due {
+				go p.OnRefreshNeeded(id)
+			}
 		}
 
 		if time.Since(lastAnnounce) > 2*time.Second {

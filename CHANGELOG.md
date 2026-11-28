@@ -1,6 +1,8 @@
 # Changelog
 
 ## v0.29 (2026-11-28)
+- **修掉合并自己引入的自激环**（真机三节点跑出来的，`-race` 与单元测试都发现不了）：`MsgPunchSync` 被接到「收到候选 = 对端重启」那条拆链逻辑上，而刷新节流变量 `lastRefresh` 又是 `probeLoop` 的局部变量、每次重启循环就归零。于是 A 发 sync → B 拆链重规划 → B 一重启立刻又发 sync → 互相喂养，速率等于循环速率。现场计数：单个 peer 三分钟 **3968 次 `punching plan`**、WireGuard peer 每 ~17ms 删建一次、`node connected` 刷出 3191 条、日志 9.5 万行。修法两条：`punch.UpdatePeer` 只更新地址信息、**不**清 `connected`/端点/分级（仅「地址变了且当前没连通」才重规划），`MsgCandidate` 仍走 `AddPeer` 的重启语义；节流移到 `peer` 结构上，跨循环存活。回归：`TestUpdatePeerKeepsALiveLink`、`TestCandidateStillMeansRestart`、`TestSDKAnchorSyncKeepsTunnelEntry`（把 sync 改回当重启处理即失败，症状与现场一致）。
+- **补上「确认后继续追更优路径」这一整块缺失机制**：移植路径分级时只搬了判定，没搬「已连通后仍朝更高档目标补打」，结果是先经公网见面的节点永远不会升级到 LAN / 网关映射 / IPv6——而分级又只升不降，差路径会贴到会话结束。现在确认链路后在 3s 窗口内只补打严格更高档目标（80ms 间隔），代价约 37 个包。回归 `TestLiveUpgradeToHigherTierThenNoDowngrade`（更优路径先堵 400ms 再放开；退回「连接即 keepalive」即失败）。
 - **补上「确认后继续追更优路径」这一整块缺失机制**：移植路径分级时只搬了判定，没搬「已连通后仍朝更高档目标补打」的行为，结果是先经公网见面的对端永远不会升级到 LAN / 网关映射 / IPv6——又因为分级只升不降，差路径会贴到会话结束。现在确认链路后在 3s 窗口内只补打严格更高档的目标（80ms 间隔），窗口过后或无更高目标才转 keepalive。回归用例 `TestLiveUpgradeToHigherTierThenNoDowngrade`（更优路径先堵 400ms 再放开）——它同时也是发现这个缺口的东西。
 - **参数不再靠嘴比**：新增 opt-in 测量 `P2P_PARAMSWEEP=1 go test ./core/punch -run TestParamSweepAgainstRivalConfig`，在三种仿真形态上各 8 次对比本地已验证参数与另一套提议参数：出口池已通告 8/8 对 8/8（均值 46ms 对 53ms，属平手）；**NAT4↔NAT4 6/8 对 8/8**（我们的尾时延 23.1s 对 17.9s）；出口池未通告 0/8 对 0/8。结论：喷涂宽度与插座数不是决定项（第三行说明起作用的是出口池通告本身），但**提前升级确有收益**，故 `EscalateAfterMs` 默认 3000→2000。插座数/喷涂宽度不动——仿真器里 `PunchPPS` 是刻意不设限的，而 128/1024/1500pps 是在真实蜂窝 CGNAT（曾把路由器打到全网断连）上换来的，这组对比要留给真机 A/B。
 - 顺手修掉三处升级阈值不一致：CLI 早已传 2000、引擎兜底 3000、安卓从未设置因而实际吃到 3000。

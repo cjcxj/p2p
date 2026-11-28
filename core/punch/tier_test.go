@@ -283,3 +283,49 @@ func TestAckRTTRejectsUnmeasurableAnswers(t *testing.T) {
 	ps.mu.Unlock()
 	_ = p
 }
+
+// The anchor-sync path must not tear down a working link. Using AddPeer for it
+// made both peers reset each other's route on every sync, and because the refresh
+// throttle lived on the probe loop, each reset re-armed it -- the pair announced
+// itself to the other at loop rate (measured live: 3968 re-plans in three minutes,
+// and the WireGuard peer rebuilt every ~17ms).
+func TestUpdatePeerKeepsALiveLink(t *testing.T) {
+	p, ps, id, _, peerPub := lanFixture()
+	ps.note(p, peerPub, 0, 0)
+	if !ps.connected || ps.endpoint.String() != peerPub.String() {
+		t.Fatalf("setup: connected=%v endpoint=%v", ps.connected, ps.endpoint)
+	}
+
+	moved := &net.UDPAddr{IP: net.ParseIP("198.51.100.20").To4(), Port: 44444}
+	p.UpdatePeer(id, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: moved})
+
+	ps.mu.Lock()
+	connected, endpoint, infoAddr := ps.connected, ps.endpoint.String(), ps.info.PublicAddr.String()
+	ps.mu.Unlock()
+	if endpoint != peerPub.String() {
+		t.Fatalf("a sync moved the live endpoint to %s, want it kept at %s", endpoint, peerPub)
+	}
+	if infoAddr != moved.String() {
+		t.Fatalf("a sync did not record the new anchor: %s", infoAddr)
+	}
+	if !connected {
+		t.Fatal("a sync dropped a connected peer's link state")
+	}
+}
+
+// The same message, arriving as a candidate instead, MUST be treated as a restart.
+func TestCandidateStillMeansRestart(t *testing.T) {
+	p, ps, id, _, peerPub := lanFixture()
+	ps.note(p, peerPub, 0, 0)
+	if !ps.connected {
+		t.Fatal("setup: expected a connected peer")
+	}
+	moved := &net.UDPAddr{IP: net.ParseIP("198.51.100.21").To4(), Port: 44445}
+	p.AddPeer(id, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: moved})
+	ps.mu.Lock()
+	connected := ps.connected
+	ps.mu.Unlock()
+	if connected {
+		t.Fatal("AddPeer no longer resets a restarted peer's verdict")
+	}
+}

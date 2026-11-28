@@ -1108,14 +1108,19 @@ func (s *Session) onSignaling(m protocol.Message) error {
 	switch m.Type {
 	case protocol.MsgMembers:
 		s.syncMembers(m.Members)
-	case protocol.MsgCandidate, protocol.MsgPunchSync:
+	case protocol.MsgCandidate:
 		if m.Candidate == nil {
-			if m.Type == protocol.MsgPunchSync {
-				s.applyAnchor(m.PeerID, m.AnchorAddr)
-			}
 			return nil
 		}
-		s.onPeerCandidate(m)
+		s.onPeerCandidate(m, true)
+	case protocol.MsgPunchSync:
+		// Same addressing update, deliberately without the restart semantics: the
+		// sender is telling us where it is now, not that it has come back.
+		if m.Candidate != nil {
+			s.onPeerCandidate(m, false)
+			return nil
+		}
+		s.applyAnchor(m.PeerID, m.AnchorAddr)
 	case protocol.MsgError:
 		s.emit(EventError, "", []byte(m.Error))
 	}
@@ -1190,7 +1195,7 @@ func (s *Session) onNewPeer(idStr string) {
 
 // onPeerCandidate feeds a received candidate into the punch engine and, when
 // both sides advertise X25519 keys, derives the per-pair data-plane AEAD key.
-func (s *Session) onPeerCandidate(m protocol.Message) {
+func (s *Session) onPeerCandidate(m protocol.Message, restart bool) {
 	sender := m.PeerID
 	if sender == "" || sender == s.id.String() {
 		return
@@ -1234,7 +1239,10 @@ func (s *Session) onPeerCandidate(m protocol.Message) {
 	// the data key, the tunnel entry -- is then stale, even when the peer kept the
 	// same X25519 key: a tunnel device rebuilt on the far side holds no session for
 	// ours, so the entry has to be dropped and re-established rather than trusted.
-	restarted := r.connected
+	// Only a candidate means "newly discovered, so the old session is gone". An
+	// anchor sync is the same peer telling us its address moved, and tearing the
+	// link down for that made both sides re-announce to each other at loop rate.
+	restarted := restart && r.connected
 	appliedPub := r.wgApplied.pub
 	if restarted {
 		r.connected = false
@@ -1270,7 +1278,11 @@ func (s *Session) onPeerCandidate(m protocol.Message) {
 		s.debugf("p2p: peer " + sender + " is symmetric but exposes a single candidate IP; " +
 			"if punching fails, add more --stun-list observation points so its egress pool is enumerated")
 	}
-	ph.AddPeer(senderID, info)
+	if restart {
+		ph.AddPeer(senderID, info)
+	} else {
+		ph.UpdatePeer(senderID, info)
+	}
 	if needTunnel {
 		s.tunMu.Lock()
 		s.dropTunnelPeerLocked(stalePub)
