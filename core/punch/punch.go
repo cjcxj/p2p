@@ -252,7 +252,11 @@ func (p *Punch) escalateMs() int {
 	if p.Config.EscalateAfterMs > 0 {
 		return p.Config.EscalateAfterMs
 	}
-	return 3000
+	// Measured on the simulated networks (P2P_PARAMSWEEP=1, 8 trials): against a
+	// double-symmetric pair, escalating at 2s completed 8/8 with a 17.9s worst case
+	// where 3s managed 6/8 with 23.1s. Earlier escalation costs only traffic that the
+	// PPS cap bounds, and a genuinely cone peer is usually connected long before it.
+	return 2000
 }
 
 // Send delivers a data payload to a connected peer.
