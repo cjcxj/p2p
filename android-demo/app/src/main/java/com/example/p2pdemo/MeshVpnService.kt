@@ -11,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.Log
 
 /**
@@ -25,6 +26,30 @@ import android.util.Log
  */
 class MeshVpnService : VpnService(), VpnCapability {
 
+    /**
+     * 灭屏后 CPU 会进休眠，Go 层的打洞收发、重连定时器和 keepalive 一起被冻住。
+     * 前台服务只保证「进程不被杀」，不保证「CPU 醒着」——这两件事在 Android 上是
+     * 分开的，实测差别就是重连 1 秒还是 165 秒。所以会话存续期间持部分唤醒锁，
+     * 断开/销毁必须释放，否则会一直耗电。
+     */
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+            setReferenceCounted(false)
+            // 卡一个上限时间兜底：万一某条异常路径漏了释放，也不至于永久耗电。
+            acquire(MAX_WAKE_MS)
+        }
+        log("已持有部分唤醒锁（灭屏后打洞与保活继续运行）")
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLock = null
+    }
+
     override fun onCreate() {
         super.onCreate()
         VpnBridge.register(this)
@@ -36,6 +61,7 @@ class MeshVpnService : VpnService(), VpnCapability {
             ACTION_STOP -> {
                 log("收到停止请求")
                 meshController(this).setTunnel(false)
+                releaseWakeLock()
                 stopSelf()
                 START_NOT_STICKY
             }
@@ -44,6 +70,7 @@ class MeshVpnService : VpnService(), VpnCapability {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                acquireWakeLock()
                 // 连房间和挂网卡都由控制器完成，它才知道现在用的是哪一个会话。
                 meshController(this).startAll()
                 START_STICKY
@@ -56,8 +83,16 @@ class MeshVpnService : VpnService(), VpnCapability {
         VpnBridge.unregister(this)
         // 进程还在，会话可以留着；但描述符随服务销毁失效，必须先把隧道状态归零。
         runCatching { meshController(this).setTunnel(false) }
+        releaseWakeLock()
         log("VPN 服务已销毁")
         super.onDestroy()
+    }
+
+    /** 用户在系统里断开 VPN 时走这里，不会走 ACTION_STOP，锁必须在这儿一起放掉。 */
+    override fun onRevoke() {
+        log("VPN 被系统断开，释放唤醒锁")
+        releaseWakeLock()
+        super.onRevoke()
     }
 
     // ---------- VpnCapability ----------
@@ -173,6 +208,10 @@ class MeshVpnService : VpnService(), VpnCapability {
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "p2p-vpn"
         private const val DEFAULT_PREFIX = 24
+        private const val WAKE_LOCK_TAG = "p2p:mesh-session"
+
+        /** 唤醒锁兜底上限：正常由 ACTION_STOP / onDestroy 释放，这里只防漏放。 */
+        private const val MAX_WAKE_MS = 12L * 60 * 60 * 1000
 
         fun start(context: Context) {
             val intent = Intent(context, MeshVpnService::class.java).setAction(ACTION_START)

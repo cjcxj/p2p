@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 灭屏后 CPU 会休眠，打洞收发与保活定时器一起被冻住；前台服务只保进程不保 CPU。 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 国产 ROM 的后台耗电管控比原生 Doze 更狠，只靠前台服务压不住。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:name=".MeshApp"

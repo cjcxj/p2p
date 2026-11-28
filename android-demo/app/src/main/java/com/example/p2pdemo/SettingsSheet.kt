@@ -1,5 +1,10 @@
 package com.example.p2pdemo
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
@@ -94,6 +100,8 @@ fun SettingsSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
+                BatteryRow()
+
                 ToggleRow(
                     label = "详细打洞日志",
                     support = "把探测、候选地址、握手过程写进日志页",
@@ -160,4 +168,59 @@ private fun ToggleRow(
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
+}
+
+/**
+ * 「忽略电池优化」入口。
+ *
+ * 前台服务 + 部分唤醒锁能保住进程和 CPU，但国产 ROM（ColorOS/MUI 等）的后台网络
+ * 管控是另一套东西，不在白名单时仍会被冻结——实测差别是灭屏后重连 1 秒 vs 165 秒。
+ * 这是一次性授权，跳系统设置由用户确认，app 不能替它点。
+ */
+@Composable
+private fun BatteryRow() {
+    val context = LocalContext.current
+    var ignoring by remember { mutableStateOf(ignoringBatteryOptimizations(context)) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("忽略电池优化", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = if (ignoring) "已加入白名单：灭屏后打洞与保活不受系统冻结"
+                else "未加入：灭屏后系统可能冻结收发，重连会显著变慢",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!ignoring) {
+            TextButton(onClick = {
+                requestIgnoringBatteryOptimizations(context)
+                ignoring = ignoringBatteryOptimizations(context)
+            }) { Text("去设置") }
+        }
+    }
+}
+
+private fun ignoringBatteryOptimizations(context: Context): Boolean =
+    (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+        .isIgnoringBatteryOptimizations(context.packageName)
+
+/**
+ * 先试系统的一键授权弹窗；厂商 ROM 常常不认这个 action，就退回电池优化列表页，
+ * 至少让用户能手动找到本应用。两条路径都不能替用户点确认。
+ */
+private fun requestIgnoringBatteryOptimizations(context: Context) {
+    val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(direct) }.isSuccess) return
+
+    val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(list) }
 }
