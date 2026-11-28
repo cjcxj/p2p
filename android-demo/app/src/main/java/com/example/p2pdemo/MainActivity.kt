@@ -1,19 +1,21 @@
 package com.example.p2pdemo
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 
 /**
- * 界面宿主。它只做系统才允许的两件事：申请 VPN 授权、申请通知权限，
- * 组网本身全部交给 [MeshController]——Activity 里不再藏第二个会话。
+ * 界面宿主。负责申请 VPN / 通知权限、接收 `p2p://` 深链接，
+ * 组网生命周期全部交给 [MeshController]。
  */
 class MainActivity : ComponentActivity() {
 
@@ -44,11 +46,31 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         askNotificationPermission()
         val controller = meshController(this)
+        handleIncomingIntent(intent, controller)
         setContent {
             MeshTheme {
                 MainScreen(controller = controller, requestVpn = { requestVpn(controller) })
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent, meshController(this))
+    }
+
+    private fun handleIncomingIntent(intent: Intent?, controller: MeshController) {
+        val uri = intent?.data ?: return
+        if (!uri.scheme.equals("p2p", ignoreCase = true)) return
+        controller.importP2pUrl(uri.toString())
+            .onSuccess { cfg ->
+                Toast.makeText(this, "已导入房间 ${cfg.room}（${cfg.serverAddr}）", Toast.LENGTH_SHORT).show()
+            }
+            .onFailure { err ->
+                Toast.makeText(this, err.message ?: "p2p:// 链接无效", Toast.LENGTH_SHORT).show()
+            }
+        intent.data = null
     }
 
     /**

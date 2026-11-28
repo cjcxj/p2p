@@ -1,9 +1,9 @@
 package com.example.p2pdemo
 
 import android.content.Context
-import android.content.Intent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -19,17 +19,14 @@ import p2p.Listener
 import p2p.P2p
 import p2p.Session
 import p2p.SocketProtector
+import java.util.UUID
 
 /**
- * 全应用唯一的组网会话。
+ * 全应用唯一的组网会话控制器。
  *
- * 旧实现里 MainActivity 建了一个 Session、VpnService 又建一个，两个会话各自拿到
- * 一个虚拟 IP，同一台手机对自己打洞，界面显示的节点表和真正跑的链路也不是同一份。
- * 这里只保留一个 Session：UI、VPN 服务、自测工具都通过控制器读写同一份状态。
- *
- * SDK 的事件回调来自 Go 线程，不能在里面做任何慢事——统一塞进无界通道，由
- * [reduce] 协程消费；会话快照（节点表、虚拟 IP）另由 2 秒心跳重读，避免漏掉
- * 没有事件承载的 endpoint / NAT 变化。
+ * - 会话级灭屏保活由 [MeshSessionService] 承担（无论虚拟网卡是否开启都会持有 WakeLock）。
+ * - 虚拟网卡能力由 [MeshVpnService] 通过 [VpnBridge] 借出；关闭网卡时只停 VPN 服务，不释放会话保活。
+ * - [NetworkMonitor] 监听物理网络切换（Wi-Fi <-> 移动数据），刷新底层网络并在启用时防抖重连。
  */
 class MeshController(context: Context) {
 
@@ -42,6 +39,7 @@ class MeshController(context: Context) {
     private val _state = MutableStateFlow(
         MeshUiState(
             config = Prefs.load(appContext),
+            profiles = Prefs.loadProfiles(appContext),
             targetIp = Prefs.loadTarget(appContext),
         )
     )
@@ -50,6 +48,9 @@ class MeshController(context: Context) {
     private val _logs = MutableStateFlow<List<LogLine>>(emptyList())
     val logs: StateFlow<List<LogLine>> = _logs.asStateFlow()
 
+    private val _messages = MutableStateFlow<List<PeerMessage>>(emptyList())
+    val messages: StateFlow<List<PeerMessage>> = _messages.asStateFlow()
+
     @Volatile
     private var session: Session? = null
 
@@ -57,6 +58,11 @@ class MeshController(context: Context) {
     private var activeConfig: ConnConfig? = null
 
     private var echoServer: TcpEchoServer? = null
+    private var networkReconnectJob: Job? = null
+
+    private val networkMonitor = NetworkMonitor(appContext) { prev, next ->
+        onPhysicalNetworkChanged(prev, next)
+    }
 
     private val protector = SocketProtector { fd -> VpnBridge.protect(fd) }
 
@@ -65,6 +71,8 @@ class MeshController(context: Context) {
     }
 
     init {
+        networkMonitor.start()
+        updateState { copy(networkLabel = networkMonitor.currentLabel()) }
         scope.launch {
             for (e in events) reduce(e)
         }
@@ -74,7 +82,7 @@ class MeshController(context: Context) {
                 if (session != null) snapshot()
             }
         }
-        log(LogKind.Info, "就绪：填写服务器地址与房间名后打开“接入组网”")
+        log(LogKind.Info, "就绪：填写参数或导入 p2p:// 链接后接入房间")
     }
 
     // ---------- 对外动作 ----------
@@ -84,7 +92,9 @@ class MeshController(context: Context) {
         scope.launch {
             val cfg = currentConfig()
             val connected = lifecycle.withLock { doConnect(cfg) }
-            if (connected) doSetTunnel(true)
+            if (connected) {
+                lifecycle.withLock { doSetTunnel(true) }
+            }
         }
     }
 
@@ -92,24 +102,67 @@ class MeshController(context: Context) {
         scope.launch { lifecycle.withLock { doConnect(currentConfig()) } }
     }
 
+    /** 重建会话（切网或手动刷新打洞通道时使用），若原先已开虚拟网卡则自动恢复。 */
+    fun reconnect() {
+        scope.launch {
+            lifecycle.withLock {
+                val cfg = currentConfig()
+                if (!cfg.isValid) {
+                    setError("服务器地址和房间名都不能为空")
+                    return@withLock
+                }
+                val keepTunnel = _state.value.tunnel != TunnelPhase.Off || VpnBridge.available
+                log(LogKind.Info, "正在重建会话与打洞通道…")
+                if (_state.value.tunnel != TunnelPhase.Off) {
+                    doSetTunnel(false, "重建会话前暂收虚拟网卡")
+                }
+                doDisconnect(stopSessionSvc = false)
+                val ok = doConnect(cfg)
+                if (ok && keepTunnel && VpnBridge.available) {
+                    doSetTunnel(true)
+                }
+            }
+        }
+    }
+
     fun disconnect() {
+        networkReconnectJob?.cancel()
+        networkReconnectJob = null
         scope.launch {
             lifecycle.withLock {
                 doSetTunnel(false, "离开房间前已收掉虚拟网卡")
-                doDisconnect()
+                doDisconnect(stopSessionSvc = true)
             }
             // 服务只为虚拟网卡存在，房间一走它就没有存在意义了。
             stopVpnService()
         }
     }
 
-    /** 只开关隧道，会话保持——这是虚拟网卡开关的正确语义。 */
+    /** 只开关隧道，会话与灭屏唤醒锁保持——这是虚拟网卡开关的正确语义。 */
     fun setTunnel(on: Boolean) {
         scope.launch {
             lifecycle.withLock {
                 if (doSetTunnel(on) && !on) stopVpnService()
             }
+            MeshSessionService.updateStatus(appContext)
         }
+    }
+
+    /** 系统撤销 VPN 权限或服务被外部停止时调，仅归零隧道状态而不拆掉房间会话。 */
+    fun onVpnRevoked() {
+        scope.launch {
+            lifecycle.withLock {
+                if (_state.value.tunnel != TunnelPhase.Off) {
+                    session?.closeTUN()
+                    updateState { copy(tunnel = TunnelPhase.Off, tunName = "") }
+                    MeshSessionService.updateStatus(appContext)
+                }
+            }
+        }
+    }
+
+    fun setWakeLockHeld(held: Boolean) {
+        updateState { copy(wakeLockHeld = held) }
     }
 
     fun saveConfig(cfg: ConnConfig) {
@@ -117,13 +170,75 @@ class MeshController(context: Context) {
         updateState { copy(config = cfg) }
         val old = activeConfig
         if (old != null && old != cfg) {
-            log(LogKind.Info, "连接参数已保存，下次接入时生效")
+            log(LogKind.Info, "连接参数已保存，下次接入或重连时生效")
         }
+    }
+
+    fun importP2pUrl(rawUrl: String): Result<ConnConfig> {
+        val parsed = P2pUrl.parse(rawUrl, _state.value.config)
+        parsed.onSuccess { cfg ->
+            saveConfig(cfg)
+            log(LogKind.Info, "已从 p2p:// 链接导入房间 ${cfg.room}（${cfg.serverAddr}）")
+        }
+        return parsed
+    }
+
+    fun saveProfile(name: String, cfg: ConnConfig) {
+        val trimmed = name.trim().ifEmpty { "${cfg.room}@${cfg.serverAddr}" }
+        val next = (_state.value.profiles.filterNot { it.name == trimmed } +
+            ConnProfile(id = UUID.randomUUID().toString(), name = trimmed, config = cfg))
+        Prefs.saveProfiles(appContext, next)
+        updateState { copy(profiles = next) }
+        log(LogKind.Info, "已保存配置方案「$trimmed」")
+    }
+
+    fun applyProfile(profile: ConnProfile) {
+        saveConfig(profile.config)
+        log(LogKind.Info, "已切换到配置「${profile.name}」")
+    }
+
+    fun deleteProfile(id: String) {
+        val next = _state.value.profiles.filterNot { it.id == id }
+        Prefs.saveProfiles(appContext, next)
+        updateState { copy(profiles = next) }
     }
 
     fun selectTarget(ip: String) {
         Prefs.saveTarget(appContext, ip)
         updateState { copy(targetIp = ip, test = TestRun()) }
+    }
+
+    fun sendMessage(targetIpOrBlank: String, text: String) {
+        val payload = text.trim()
+        if (payload.isEmpty()) return
+        scope.launch {
+            val s = session ?: run {
+                setError("还没有接入房间，无法发送消息")
+                return@launch
+            }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = payload.toByteArray(Charsets.UTF_8)
+                    if (targetIpOrBlank.isBlank()) {
+                        s.broadcast(bytes)
+                        "全房间广播"
+                    } else {
+                        s.sendToIP(targetIpOrBlank, bytes)
+                        targetIpOrBlank
+                    }
+                }
+            }
+            res.onSuccess { dest ->
+                appendMessage(PeerMessage(System.currentTimeMillis(), dest, payload, outgoing = true))
+                log(LogKind.Info, "已发送消息到 $dest：${payload.take(40)}")
+            }.onFailure { e ->
+                setError("发送消息失败：${e.message}")
+            }
+        }
+    }
+
+    fun clearMessages() {
+        _messages.value = emptyList()
     }
 
     fun runPing() {
@@ -179,6 +294,30 @@ class MeshController(context: Context) {
         log(LogKind.Tunnel, text)
     }
 
+    // ---------- 物理网络切换 ----------
+
+    private fun onPhysicalNetworkChanged(prev: String, next: String) {
+        updateState { copy(networkLabel = next) }
+        log(LogKind.Info, "物理网络变化：$prev -> $next")
+        if (_state.value.tunnel == TunnelPhase.On) {
+            VpnBridge.refreshUnderlyingNetworks()
+        }
+        val st = _state.value
+        val cfg = activeConfig ?: st.config
+        if (!st.hasSession || !cfg.autoReconnectOnNetworkChange || next == "离线") {
+            return
+        }
+        networkReconnectJob?.cancel()
+        networkReconnectJob = scope.launch {
+            // Wi-Fi <-> 移动数据切换常伴随短暂并发期，等 2 秒稳定后再重建套接字。
+            delay(NETWORK_SETTLE_MS)
+            if (_state.value.hasSession && networkMonitor.currentLabel() != "离线") {
+                log(LogKind.Info, "网络已切换至 $next，自动重建会话保持直连…")
+                reconnect()
+            }
+        }
+    }
+
     // ---------- 会话 ----------
 
     private suspend fun doConnect(cfg: ConnConfig): Boolean {
@@ -190,13 +329,15 @@ class MeshController(context: Context) {
         if (existing != null && activeConfig != cfg) {
             log(LogKind.Info, "参数已变更，重建会话")
             doSetTunnel(false)
-            doDisconnect()
+            doDisconnect(stopSessionSvc = false)
         }
         val s = session ?: createSession(cfg) ?: return false
         if (_state.value.phase == SessionPhase.Connected && _state.value.localIp.isNotEmpty()) {
+            MeshSessionService.start(appContext)
             return true
         }
         updateState { copy(busy = true, error = "", phase = SessionPhase.Connecting) }
+        MeshSessionService.start(appContext)
         return try {
             s.connect(cfg.room)
             val vip = awaitVip(s)
@@ -206,7 +347,7 @@ class MeshController(context: Context) {
                     setError("连接超时：信令无响应或房间不可达")
                 }
                 log(LogKind.Error, "连接失败，已断开")
-                doDisconnect()
+                doDisconnect(stopSessionSvc = true)
                 false
             } else {
                 val nat = s.natType().orEmpty()
@@ -222,12 +363,13 @@ class MeshController(context: Context) {
                 log(LogKind.Info, "已接入房间 ${cfg.room}：本机 $vip，NAT $nat")
                 startEcho()
                 snapshot()
+                MeshSessionService.updateStatus(appContext)
                 true
             }
         } catch (e: Exception) {
             updateState { copy(phase = SessionPhase.Failed, error = e.message ?: "连接异常") }
             log(LogKind.Error, "连接异常：${e.message}")
-            doDisconnect()
+            doDisconnect(stopSessionSvc = true)
             false
         } finally {
             updateState { copy(busy = false) }
@@ -262,7 +404,7 @@ class MeshController(context: Context) {
         return null
     }
 
-    private fun doDisconnect() {
+    private fun doDisconnect(stopSessionSvc: Boolean = true) {
         val s = session
         session = null
         activeConfig = null
@@ -279,12 +421,15 @@ class MeshController(context: Context) {
                 tunName = "",
             )
         }
+        if (stopSessionSvc) {
+            MeshSessionService.stop(appContext)
+        }
         log(LogKind.Info, "已离开房间")
     }
 
     // ---------- 隧道 ----------
 
-    private suspend fun doSetTunnel(on: Boolean, offReason: String = "虚拟网卡已关闭，房间会话保持"): Boolean {
+    private suspend fun doSetTunnel(on: Boolean, offReason: String = "虚拟网卡已关闭，房间会话与保活继续"): Boolean {
         val st = _state.value
         if (on) {
             if (st.tunnel == TunnelPhase.On) return true
@@ -325,12 +470,14 @@ class MeshController(context: Context) {
             updateState { copy(tunnel = TunnelPhase.On, tunName = name) }
             log(LogKind.Tunnel, "虚拟网卡已接入 $vip/$subnet（MTU ${VpnBridge.MTU}）")
             snapshot()
+            MeshSessionService.updateStatus(appContext)
             return true
         }
         if (st.tunnel == TunnelPhase.Off) return true
         session?.closeTUN()
         updateState { copy(tunnel = TunnelPhase.Off, tunName = "") }
         log(LogKind.Tunnel, offReason)
+        MeshSessionService.updateStatus(appContext)
         return true
     }
 
@@ -345,10 +492,7 @@ class MeshController(context: Context) {
     }
 
     private fun stopVpnService() {
-        try {
-            appContext.stopService(Intent(appContext, MeshVpnService::class.java))
-        } catch (_: Exception) {
-        }
+        MeshVpnService.stop(appContext)
     }
 
     // ---------- 快照与事件 ----------
@@ -412,6 +556,7 @@ class MeshController(context: Context) {
                             )
                         }
                         snapshot()
+                        MeshSessionService.updateStatus(appContext)
                     }
                     SessionPhase.Closed, SessionPhase.Failed -> {
                         if (phase == SessionPhase.Failed) {
@@ -425,6 +570,7 @@ class MeshController(context: Context) {
                                 peers = emptyList(),
                             )
                         }
+                        MeshSessionService.stop(appContext)
                     }
                     else -> {
                         _state.update { prev -> prev.copy(phase = phase) }
@@ -440,16 +586,24 @@ class MeshController(context: Context) {
             P2p.EventPeerLeft -> {
                 log(LogKind.Info, "节点离开 ${e.peerID}")
                 snapshot()
+                MeshSessionService.updateStatus(appContext)
             }
 
             P2p.EventPeerConnected -> {
                 log(LogKind.Info, "节点 ${e.peerID} 已连通：${linkOf(e.data)}")
                 snapshot()
+                MeshSessionService.updateStatus(appContext)
             }
 
             P2p.EventPathChanged -> {
                 log(LogKind.Tunnel, "节点 ${e.peerID} 切换路径：${linkOf(e.data)}")
                 snapshot()
+            }
+
+            P2p.EventData -> {
+                val src = e.peerID.ifEmpty { "未知节点" }
+                appendMessage(PeerMessage(System.currentTimeMillis(), src, e.data, outgoing = false))
+                log(LogKind.Info, "收到 [$src] 消息：${e.data.take(60)}")
             }
 
             P2p.EventError -> {
@@ -461,6 +615,10 @@ class MeshController(context: Context) {
 
             else -> Unit
         }
+    }
+
+    private fun appendMessage(msg: PeerMessage) {
+        _messages.update { list -> (list + msg).takeLast(MAX_MESSAGES) }
     }
 
     private fun log(kind: LogKind, text: String) {
@@ -520,7 +678,9 @@ class MeshController(context: Context) {
         private const val VIP_POLL_MS = 150L
         private const val BRIDGE_TIMEOUT_MS = 2_000L
         private const val BRIDGE_POLL_MS = 100L
+        private const val NETWORK_SETTLE_MS = 2_000L
         private const val MAX_LOGS = 400
+        private const val MAX_MESSAGES = 200
         private const val DEFAULT_SUBNET = "10.9.0.0/24"
         const val ECHO_PORT = 7000
         private const val PING_PAYLOAD = "p2p-selftest"

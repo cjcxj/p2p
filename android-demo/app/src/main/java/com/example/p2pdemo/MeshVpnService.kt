@@ -8,54 +8,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.os.PowerManager
 import android.util.Log
 
 /**
  * 虚拟网卡的宿主。
  *
- * 这个服务不再建会话：会话归 [MeshController]，一台设备只有一个房间身份。
- * 服务只提供 Android 才有的两件事——把 UDP socket 摘出隧道、用 [Builder] 造一个
- * tun 描述符——然后交给 SDK 直接跑 WireGuard。逐包 Kotlin 桥接（tun 读循环、
- * sendToIP 转发、应用层 ICMP 代答）已经删掉，那是旧数据面最慢的一段。
- *
- * 因此本机流量也归内核：ping 由内核应答，TCP 7000 只要在本机监听就能从虚拟网访问。
+ * 这个服务只负责 Android VPN 系统能力——把 UDP socket 摘出隧道、用 [Builder]
+ * 造一个 tun 描述符并维护底层物理网络列表——会话与灭屏保活（WakeLock）已独立
+ * 交由 [MeshSessionService] 管理，因此关掉虚拟网卡开关不会打断房间会话或灭屏保活。
  */
 class MeshVpnService : VpnService(), VpnCapability {
-
-    /**
-     * 灭屏后 CPU 会进休眠，Go 层的打洞收发、重连定时器和 keepalive 一起被冻住。
-     * 前台服务只保证「进程不被杀」，不保证「CPU 醒着」——这两件事在 Android 上是
-     * 分开的，实测差别就是重连 1 秒还是 165 秒。所以会话存续期间持部分唤醒锁，
-     * 断开/销毁必须释放，否则会一直耗电。
-     *
-     * 锁跟着「会话」而不是「网卡」：人在房间里、只是把虚拟网卡关掉时仍然持锁——
-     * 打洞、keepalive 和重连定时器还在跑，灭屏冻住它们恰恰是要修的问题。
-     *
-     * 已知边界（未实现，别误以为这里覆盖全了）：只进房、不开网卡的纯消息模式下
-     * 本服务没有启动，因此没有唤醒锁，灭屏后依旧会被系统冻结；要覆盖它需要一个与
-     * VPN 无关的会话前台服务。
-     */
-    private var wakeLock: PowerManager.WakeLock? = null
-
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
-            setReferenceCounted(false)
-            // 卡一个上限时间兜底：万一某条异常路径漏了释放，也不至于永久耗电。
-            acquire(MAX_WAKE_MS)
-        }
-        log("已持有部分唤醒锁（灭屏后打洞与保活继续运行）")
-    }
-
-    private fun releaseWakeLock() {
-        wakeLock?.takeIf { it.isHeld }?.release()
-        wakeLock = null
-    }
 
     override fun onCreate() {
         super.onCreate()
@@ -63,42 +30,42 @@ class MeshVpnService : VpnService(), VpnCapability {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) return START_NOT_STICKY
-        return when (intent.action) {
+        if (!bringUpForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return when (intent?.action) {
             ACTION_STOP -> {
-                log("收到停止请求")
+                log("收到关闭虚拟网卡请求")
                 meshController(this).setTunnel(false)
-                releaseWakeLock()
                 stopSelf()
                 START_NOT_STICKY
             }
             ACTION_START -> {
-                if (!bringUpForeground()) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                acquireWakeLock()
                 // 连房间和挂网卡都由控制器完成，它才知道现在用的是哪一个会话。
                 meshController(this).startAll()
-                START_STICKY
+                START_NOT_STICKY
             }
-            else -> START_NOT_STICKY
+            else -> {
+                stopSelf()
+                START_NOT_STICKY
+            }
         }
     }
 
     override fun onDestroy() {
         VpnBridge.unregister(this)
         // 进程还在，会话可以留着；但描述符随服务销毁失效，必须先把隧道状态归零。
-        runCatching { meshController(this).setTunnel(false) }
-        releaseWakeLock()
-        log("VPN 服务已销毁")
+        runCatching { meshController(this).onVpnRevoked() }
+        log("VPN 服务已停止")
         super.onDestroy()
     }
 
-    /** 用户在系统里断开 VPN 时走这里，不会走 ACTION_STOP，锁必须在这儿一起放掉。 */
+    /** 用户在系统里断开 VPN 时走这里，不会走 ACTION_STOP，状态必须归零。 */
     override fun onRevoke() {
-        log("VPN 被系统断开，释放唤醒锁")
-        releaseWakeLock()
+        log("VPN 被系统断开，虚拟网卡已关闭（房间会话保持）")
+        runCatching { meshController(this).onVpnRevoked() }
+        stopSelf()
         super.onRevoke()
     }
 
@@ -129,6 +96,18 @@ class MeshVpnService : VpnService(), VpnCapability {
         }
     }
 
+    override fun refreshUnderlyingNetworks() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val physical = physicalNetworks()
+        runCatching {
+            setUnderlyingNetworks(if (physical.isEmpty()) null else physical)
+        }.onSuccess {
+            log("已刷新 VPN 底层物理网络（${physical.size} 个）")
+        }.onFailure { e ->
+            log("刷新 VPN 底层网络失败: ${e.message}")
+        }
+    }
+
     // ---------- 辅助 ----------
 
     private fun bringUpForeground(): Boolean {
@@ -145,9 +124,22 @@ class MeshVpnService : VpnService(), VpnCapability {
             }
             true
         } catch (e: Exception) {
-            log("前台服务启动失败: ${e.message}")
+            log("VPN 前台服务启动失败: ${e.message}")
             false
         }
+    }
+
+    /**
+     * 只绑定非 VPN 的底层物理网络，否则 Wi-Fi/蜂窝切换时 VPN 可能把自己当成底层网络。
+     */
+    private fun physicalNetworks(): Array<Network> {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        return cm.allNetworks.filter { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }.toTypedArray()
     }
 
     /**
@@ -157,13 +149,12 @@ class MeshVpnService : VpnService(), VpnCapability {
     private fun bindUnderlyingNetworks(builder: Builder) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val networks = cm.allNetworks
+            val networks = physicalNetworks()
             if (networks.isNotEmpty()) {
                 builder.setUnderlyingNetworks(networks)
-                log("底层网络已绑定（${networks.size} 个）")
+                log("底层物理网络已绑定（${networks.size} 个）")
             } else {
-                log("警告：未获取到底层网络，VPN 路由可能不生效")
+                log("警告：未获取到可用底层网络，VPN 路由可能不生效")
             }
         } catch (e: Exception) {
             log("绑定底层网络失败: ${e.message}")
@@ -174,7 +165,7 @@ class MeshVpnService : VpnService(), VpnCapability {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "P2P 组网", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "P2P 虚拟网卡", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val contentIntent = PendingIntent.getActivity(
@@ -193,12 +184,13 @@ class MeshVpnService : VpnService(), VpnCapability {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("P2P 组网")
-            .setContentText("虚拟网卡运行中")
+            .setContentTitle("P2P 虚拟网卡")
+            .setContentText("WireGuard TUN 隧道托管中")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
-            .addAction(0, "断开", stopIntent)
+            .addAction(0, "关闭网卡", stopIntent)
             .build()
     }
 
@@ -215,15 +207,15 @@ class MeshVpnService : VpnService(), VpnCapability {
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "p2p-vpn"
         private const val DEFAULT_PREFIX = 24
-        private const val WAKE_LOCK_TAG = "p2p:mesh-session"
-
-        /** 唤醒锁兜底上限：正常由 ACTION_STOP / onDestroy 释放，这里只防漏放。 */
-        private const val MAX_WAKE_MS = 12L * 60 * 60 * 1000
 
         fun start(context: Context) {
             val intent = Intent(context, MeshVpnService::class.java).setAction(ACTION_START)
             try {
-                context.startForegroundService(intent)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "启动 VPN 服务失败: ${e.message}")
             }

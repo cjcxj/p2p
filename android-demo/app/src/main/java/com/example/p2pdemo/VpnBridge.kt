@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 interface VpnCapability {
     fun protectSocket(fd: Long): Boolean
     fun createTun(vip: String, subnet: String): ParcelFileDescriptor?
+    fun refreshUnderlyingNetworks() {}
 }
 
 object VpnBridge {
@@ -34,6 +35,10 @@ object VpnBridge {
     }
 
     fun protect(fd: Long): Boolean = capability?.protectSocket(fd) ?: false
+
+    fun refreshUnderlyingNetworks() {
+        capability?.refreshUnderlyingNetworks()
+    }
 
     /**
      * 建立虚拟网卡并交出裸描述符。返回 -1 表示失败。
