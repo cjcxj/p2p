@@ -570,6 +570,7 @@ class MeshController(context: Context) {
                         endpoint = m.getEndpoint().orEmpty(),
                         natType = m.getNATType().orEmpty(),
                         connected = m.getConnected(),
+                        confirmed = m.getConfirmed(),
                     )
                 )
             }

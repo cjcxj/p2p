@@ -113,6 +113,9 @@ data class PeerRow(
     val endpoint: String,
     val natType: String,
     val connected: Boolean,
+    // confirmed = 收到过对端**从数据面**回的一帧：双向都通才算直连。
+    // 打洞层的 connected 只是"我这一侧看见过它"，两台设备会因此显示不一致。
+    val confirmed: Boolean = false,
 ) {
     val isDirect: Boolean
         get() = transport == P2p.TransportPunched
@@ -120,6 +123,7 @@ data class PeerRow(
     val linkLabel: String
         get() = when {
             !connected -> "未连通"
+            !confirmed -> "直连·确认中"
             isDirect -> "直连"
             else -> transport
         }
@@ -163,5 +167,5 @@ data class MeshUiState(
         get() = phase == SessionPhase.Connecting || phase == SessionPhase.Connected
 
     val directPeers: Int
-        get() = peers.count { it.isDirect }
+        get() = peers.count { it.isDirect && it.confirmed }
 }

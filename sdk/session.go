@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/tls"
 	"errors"
@@ -38,6 +39,9 @@ type Member struct {
 	Transport     string
 	Endpoint      string // actual remote UDP endpoint (IP:port) when connected
 	Connected     bool
+	// Confirmed means a data-plane frame came back from this peer: the link is
+	// proven two-way, not merely "we saw them once". UI may call it direct only then.
+	Confirmed     bool
 	BytesSent     uint64
 	BytesReceived uint64
 }
@@ -124,6 +128,9 @@ type remote struct {
 	// endpoint is often identical after a reconnect from the same network, and
 	// the stale key inside the tunnel would keep the link dark.
 	wgApplied     tunnelPeer
+	// confirmed is set only by a frame that arrived *through the data plane*: the
+	// one piece of evidence that proves the path works in both directions.
+	confirmed     bool
 	bytesSent     uint64
 	bytesReceived uint64
 }
@@ -420,7 +427,7 @@ func (s *Session) MemberAt(i int) *Member {
 func (s *Session) memberList() []*Member {
 	out := make([]*Member, 0, len(s.peers))
 	for _, r := range s.peers {
-		m := &Member{PeerID: r.id.String(), Connected: r.connected, Transport: r.transport, Endpoint: r.endpoint, BytesSent: r.bytesSent, BytesReceived: r.bytesReceived}
+		m := &Member{PeerID: r.id.String(), Connected: r.connected, Confirmed: r.confirmed, Transport: r.transport, Endpoint: r.endpoint, BytesSent: r.bytesSent, BytesReceived: r.bytesReceived}
 		if r.vip != nil {
 			m.VirtualIP = r.vip.String()
 		}
@@ -555,6 +562,70 @@ func (s *Session) sendToMesh(dst net.IP, data []byte) error {
 		data = sealed
 	}
 	return m.SendTo(dst, data)
+}
+
+// confirmTag prefixes a data-plane confirmation frame. The punch layer's
+// "connected" is one-way evidence -- we saw a packet from the peer -- and that is
+// exactly why two nodes can show different states for the same link. Only a frame
+// that arrives *through the data plane* proves both directions work, so that is
+// what the UI is allowed to call a direct link. EasyTier settles the same question
+// with a SYN/SACK handshake in its tunnel layer; this is the same idea at our size.
+const confirmTag = "\x00p2p-confirm:"
+
+// handleConfirm consumes a confirmation frame and answers the first request.
+// Reports whether the payload was one, so user data stays untouched.
+func (s *Session) handleConfirm(src protocol.PeerID, payload []byte) bool {
+	if !bytes.HasPrefix(payload, []byte(confirmTag)) {
+		return false
+	}
+	first := s.markConfirmed(src)
+	if first && len(payload) == len(confirmTag)+1 && payload[len(confirmTag)] == '?' {
+		s.mu.Lock()
+		var vip net.IP
+		if r := s.peers[src.String()]; r != nil {
+			vip = r.vip
+		}
+		s.mu.Unlock()
+		if vip != nil {
+			_ = s.sendToMesh(vip, []byte(confirmTag+"!"))
+		}
+	}
+	return true
+}
+
+func (s *Session) markConfirmed(id protocol.PeerID) bool {
+	s.mu.Lock()
+	r := s.peers[id.String()]
+	if r == nil {
+		s.mu.Unlock()
+		return false
+	}
+	first := !r.confirmed
+	r.confirmed = true
+	s.mu.Unlock()
+	return first
+}
+
+// confirmLoop asks a freshly linked peer for two-way proof until an answer comes
+// back. One request every 1.5s for 15s rides out a path that is still settling, and
+// it stops the moment the peer confirms.
+func (s *Session) confirmLoop(id protocol.PeerID, vip net.IP) {
+	req := []byte(confirmTag + "?")
+	for i := 0; i < 10; i++ {
+		s.mu.Lock()
+		r := s.peers[id.String()]
+		done := r == nil || r.confirmed || s.closed
+		s.mu.Unlock()
+		if done {
+			return
+		}
+		_ = s.sendToMesh(vip, req)
+		select {
+		case <-s.done:
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
 }
 
 // openInbound decrypts an end-to-end encrypted payload received from src.
@@ -953,6 +1024,9 @@ func (s *Session) run(room string) {
 				return nil
 			}
 			payload = dec
+		}
+		if s.handleConfirm(src, payload) {
+			return nil
 		}
 		s.mu.Lock()
 		if r := s.peers[src.String()]; r != nil {
@@ -1613,6 +1687,9 @@ func (s *Session) onPeerConnected(id protocol.PeerID, transport, endpoint string
 		s.applyTunnelPeersLocked([]tunnelPeer{tp})
 	}
 	s.tunMu.Unlock()
+	if vipIP != nil {
+		go s.confirmLoop(peerID, vipIP)
+	}
 }
 
 func (s *Session) onPeerLeave(idStr string) {
