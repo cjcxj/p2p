@@ -53,9 +53,12 @@ type Session struct {
 	// Mapping refresh. The punch engine owns the only reader on the shared UDP
 	// socket, so a refresh is an out-of-band request/response pair matched here
 	// rather than a synchronous stun.Client call, which would steal the reply.
-	stunMu  sync.Mutex
-	stunTID [12]byte
-	stunCh  chan *net.UDPAddr
+	// refreshMu serialises the exchange: the slot holds one transaction id, so two
+	// concurrent refreshes would let the later one answer the earlier one's timeout.
+	refreshMu sync.Mutex
+	stunMu    sync.Mutex
+	stunTID   [12]byte
+	stunCh    chan *net.UDPAddr
 	id      protocol.PeerID
 	vip     net.IP
 	ipnet   *net.IPNet
@@ -97,6 +100,11 @@ type Session struct {
 	// failed read fires OnClose, and without this a flaky link would start a
 	// reconnect goroutine per attempt.
 	reconnecting atomic.Bool
+	// controlDead marks a session whose signaling reconnect cycle gave up: the
+	// punched links may still carry traffic, but room membership stopped being
+	// updated. The app has no way to see that through events that do not also mean
+	// "tear the tunnel down", so it asks.
+	controlDead atomic.Bool
 }
 
 type remote struct {
@@ -762,10 +770,19 @@ func (s *Session) reconnectSignaling(room string) {
 		for _, idStr := range peers {
 			s.sendCandidateTo(idStr)
 		}
+		s.controlDead.Store(false)
 		s.emit(EventStateChanged, "", []byte(StateConnected))
 		return
 	}
+	s.controlDead.Store(true)
 	s.emit(EventError, "", []byte("signaling: reconnect failed; room membership is no longer being updated"))
+}
+
+// SignalingAlive reports whether this session is still being kept up to date by the
+// room. False only after a reconnect cycle gave up: the control channel is back up
+// again as soon as one dial succeeds, and a session that never had trouble is alive.
+func (s *Session) SignalingAlive() bool {
+	return !s.controlDead.Load()
 }
 
 // sendCandidateTo delivers our candidate to one peer without the join event that
@@ -1187,6 +1204,8 @@ func (s *Session) onSTUN(b []byte) {
 // stops forwarding, and sendPunchSync would republish the address measured at
 // startup, leaving the peer aiming at a dead mapping indefinitely.
 func (s *Session) refreshMapping() bool {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	s.mu.Lock()
 	ph, conn, addr := s.ph, s.conn, s.cfg.STUNAddr
 	s.mu.Unlock()
@@ -1241,6 +1260,10 @@ func (s *Session) refreshMapping() bool {
 // when a node is first discovered. Targeted rather than broadcast, so a room does
 // not pay for one link's failure.
 func (s *Session) sendPunchSync(peerID protocol.PeerID) {
+	s.punchSync(peerID, true)
+}
+
+func (s *Session) punchSync(peerID protocol.PeerID, remeasure bool) {
 	s.mu.Lock()
 	sig, closed := s.sig, s.closed
 	s.mu.Unlock()
@@ -1249,7 +1272,9 @@ func (s *Session) sendPunchSync(peerID protocol.PeerID) {
 	}
 	// Re-announcing the address we measured at startup would teach the peer
 	// nothing new, which is precisely the failure this message exists to fix.
-	s.refreshMapping()
+	if remeasure {
+		s.refreshMapping()
+	}
 	c := *s.buildCandidate()
 	c.PeerID = peerID.String()
 	_ = sig.Send(protocol.Message{
@@ -1258,6 +1283,34 @@ func (s *Session) sendPunchSync(peerID protocol.PeerID) {
 		TargetID:  peerID.String(),
 		Candidate: &c,
 	})
+}
+
+// RefreshNetwork is what an app calls when the physical path may have changed
+// (Wi-Fi <-> cellular, screen-off radio power saving). It deliberately tears down
+// nothing: an unbound UDP socket follows the system's default route, so the same
+// sockets simply start speaking from the new address, and the room membership, the
+// virtual address and the WireGuard keys all stay put. Only the *knowledge* goes
+// stale -- peers still aim at the mapping we had on the old network. So: measure
+// once, then tell every peer. A rebuild, by contrast, costs the whole room a fresh
+// hole-punch and shows the server a needless leave/join pair.
+func (s *Session) RefreshNetwork() {
+	// One measurement for the whole room: the answer describes us, not the peer.
+	s.refreshMapping()
+	for _, id := range s.knownPeerIDs() {
+		s.punchSync(id, false)
+	}
+}
+
+// knownPeerIDs lists everyone this session has a record for, in no particular
+// order -- a refresh has to reach all of them, and none of them cares about order.
+func (s *Session) knownPeerIDs() []protocol.PeerID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]protocol.PeerID, 0, len(s.peers))
+	for _, r := range s.peers {
+		ids = append(ids, r.id)
+	}
+	return ids
 }
 
 // applyAnchor folds an address-only punch sync into what we already know about the
