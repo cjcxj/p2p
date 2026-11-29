@@ -56,7 +56,7 @@ func TestVerboseMemberLogs(t *testing.T) {
 	}
 	defer srv.Close()
 
-	c, err := Dial(srv.Addr().String(), "demo", "", nil)
+	c, err := Dial(srv.Addr().String(), "demo", "", nil, "")
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}

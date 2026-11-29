@@ -1,6 +1,15 @@
 # Changelog
 
-## v0.31 (2026-11-29)
+## v0.32 (2026-11-29)
+房间成员一致性的四条不变式 + 一个可重复跑的端到端检查。设计取向参照 `D:\SRC\rust\EasyTier`（子代理逐文件读过的结论：身份分两层、服务端按 identity upsert + epoch 淘汰、VIP 记在成员上不记在连接上）。
+
+- **不变式 1「一台设备在房间里最多一个成员」**：`MsgHello` 新增 `device_id`。它是**设备级**身份（app 首启生成 UUID 存 Prefs；CLI 用 `--device-id`），与每次连接随机的 `peer_id` 分层——这正是 EasyTier 的 `machine_id` / `peer_id` 分工。服务端 `Hub.takeOver` 在 join 时按 device 找已有成员，**继承它的虚拟 IP、把旧连接关掉、并且不打 `left` 日志**（槽位是交接不是腾空）；旧连接的 handler 用 `member.replaced`（atomic）跳过 leave 路径，否则会误删新成员。token 校验与 join 一致——device id 不是凭据，否则任何人可顶掉别人。为什么必须这样：切网时旧 TCP 没有 FIN 传到服务器，靠 75s idle 回收期间房间里有两台同设备成员、两个 IP，客户端之间视图就此分叉（现场实测 `16:56:10 joined 10.9.0.2` 一直没有 left，`17:04:21` 同 IP 又拿到 `.3`）。
+- **不变式 2「离开必须让 VIP 立刻可用」**：`signaling.Client.Leave()` 发协议里早已存在、服务端也早已处理、**但客户端从没发过**的 `MsgLeave`；SDK 在 `Disconnect` 关 TCP 之前调用它。App 侧把告别提前到"物理网络变化回调立刻断开"，只把 `doConnect` 延后 2s 稳定窗口——原来先等 2s 再断，那时旧路径已经没了。
+- **不变式 3「会话对象唯一」**：`MeshController.createSession` 里强制先断开已存在的会话（原来只在 `activeConfig != cfg` 时断，任何让 `session` 变 null 而对象仍活着的路径都会漏掉一条永久心跳的会话）。
+- **不变式 4「所有客户端视图来自同一份服务端快照」**：服务端处理 `MsgPing` 时单播回一份 `MsgMembers`，于是丢掉的 join/leave 广播会在下一个心跳被全量覆盖纠正；同时心跳 25s→10s、`idleTimeout` 75s→30s（EasyTier 是 3.5s/15s，这里取保守折中以免给共享服务器加太多流量）。
+- **`scripts/room-consistency.sh`**：端到端一致性检查，四步——全部入房 / 同设备第二条连接顶替 / 强杀重连 / 优雅离开释放延迟。它把「服务端 joined-resumed-left 重放」当作权威账本，与每个客户端自己事件流推出的房间视图逐一对比。`--self` 用本工作树构建的服务器（127.0.0.1:18080）跑，因此验证的是**代码**而不是云上部署的旧二进制；默认用云服务器 + adb 真机。写这个脚本的原因很直白：这类 bug 只有在"服务器账本 + 至少两个客户端视图"三处同时观察时才看得见，单进程单测看不见。
+- 测试：`TestSameDeviceReplacesItsPreviousConnection`（同 device 顶替、IP 不变、peer id 必须换新、旧连接被关闭、第三方视角只有一个成员）、`TestOtherDeviceDoesNotTakeOver`（不同 device 绝不能互相顶替）、`TestPingReturnsTheMemberSnapshot`（丢事件后靠心跳收敛）。真机自托管四步全过。
+
 对另一条线的审计逐条对真实代码复核后落地（其 7 项里 4 项成立、2 项与代码不符、1 项当晚已修）。
 
 - **升级改成两级，昂贵的半步往后推**（`escalateStage`）：原先 `EscalateAfterMs`(2s) 一到就把 `planInfo` 与 `planMy` 同时置为对称，于是**同一步既开启喷射、又把 128 socket 的 plant 池全数铺开**——后者每个 socket 都要向 NAT 索取一条新映射，正是实测过能把家用路由器 conntrack 与蜂窝端口配额打穿的那一半，而触发它的场景常常只是两端启动差了几秒。现在 stage 1（>2s）只重判**对端**：开喷射、仍只走 socket 0，几乎不新增映射；stage 2（>3×窗口，默认 6s）才重判**自己**、展开 plant 池。代价说清楚：本机自己被误判成 cone 的场景，恢复时间由 2s 变成最多 6s。回归 `TestEscalateStageHoldsThePlantFanBack`（0/1/2 三段边界），既有 `TestNat34EscalatesMisdetectedCone`、`TestNat34EscalatePlusPoolRescuesRotating`、`TestNat34SelfMisdetectedConeEscalatesPlant` 全过。

@@ -57,6 +57,13 @@ class MeshController(context: Context) {
     @Volatile
     private var activeConfig: ConnConfig? = null
 
+    /**
+     * 本机在房间里的持久身份。重连、切网、甚至进程重启都带着它，服务器就会把这台
+     * 设备原来的成员槽（连同虚拟 IP）顶替过来，而不是在旧连接半开时多留一个幻影
+     * 成员——那正是两台设备看到不同成员列表的根因。
+     */
+    private val deviceId: String by lazy { Prefs.deviceId(appContext) }
+
     private var echoServer: TcpEchoServer? = null
     private var networkReconnectJob: Job? = null
 
@@ -309,9 +316,17 @@ class MeshController(context: Context) {
         }
         networkReconnectJob?.cancel()
         networkReconnectJob = scope.launch {
+            // Release the room slot now, while the old interface may still carry a
+            // packet. Waiting for the settle window first means the TCP close
+            // happens after the path is gone: no FIN reaches the server, so this
+            // device stays a member (holding its virtual address) until the idle
+            // reap -- that residue is the phantom node clients disagree about.
+            lifecycle.withLock {
+                if (session != null) doDisconnect(stopSessionSvc = false)
+            }
             // Wi-Fi <-> 移动数据切换常伴随短暂并发期，等 2 秒稳定后再重建套接字。
             delay(NETWORK_SETTLE_MS)
-            if (_state.value.hasSession && networkMonitor.currentLabel() != "离线") {
+            if (networkMonitor.currentLabel() != "离线") {
                 log(LogKind.Info, "网络已切换至 $next，自动重建会话保持直连…")
                 reconnect()
             }
@@ -377,8 +392,18 @@ class MeshController(context: Context) {
     }
 
     private fun createSession(cfg: ConnConfig): Session? {
+        // One live session per process, enforced here instead of at each caller. A
+        // leaked session keeps heartbeating, so the server never reaps it and the
+        // room ends up holding two members -- and two virtual addresses -- for one
+        // device, which is what made two clients disagree about who was present.
+        session?.let { stale ->
+            log(LogKind.Info, "检测到未释放的旧会话，先断开")
+            session = null
+            activeConfig = null
+            runCatching { stale.disconnect() }
+        }
         return try {
-            val s = Session(cfg.toP2p(), listener)
+            val s = Session(cfg.toP2p(deviceId), listener)
             s.setSocketProtector(protector)
             session = s
             activeConfig = cfg

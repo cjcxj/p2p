@@ -25,9 +25,12 @@ data class ConnConfig(
     val isValid: Boolean
         get() = serverAddr.isNotBlank() && room.isNotBlank()
 
-    fun toP2p(): Config {
+    fun toP2p(deviceID: String = ""): Config {
         val cfg = Config()
         cfg.setServerAddr(serverAddr)
+        // 本机身份：服务器据此把「同一台设备的重连」当成顶替而不是新增成员，
+        // 虚拟 IP 也跟着留在原成员上，不会漂成第三个。
+        if (deviceID.isNotEmpty()) cfg.setDeviceID(deviceID)
         // One server address carries signalling and the primary STUN endpoint.
         cfg.setSTUNAddr(serverAddr)
         // Observation points the user added by hand; the server may push more (see

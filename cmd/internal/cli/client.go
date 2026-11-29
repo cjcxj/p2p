@@ -87,6 +87,8 @@ NAT traversal & STUN tuning:
   --spray-ip-max <n>        max public IPs sprayed per round across CGNAT pool (default 64)
   --punch-pps <n>           outbound probe rate limit in packets/sec (default 1500)
   --escalate-ms <ms>        ms before cone peer escalates to plant+spray (default 2000)
+  --device-id <id>          stable device identity: a reconnect replaces this
+                            device's own member instead of adding a second one
   --peer-port-offset <n>    block spray offset from peer public port (default 20)
   --no-predict              disable symmetric-NAT port prediction
   --no-lan                  disable same-LAN shortcut
@@ -182,6 +184,7 @@ type clientOptions struct {
 	tlsEnable      bool
 	tlsServerName  string
 	tlsInsecure    bool
+	deviceID       string
 }
 
 func parseClientOptions(mode string, args []string) (*clientOptions, string, error) {
@@ -213,6 +216,9 @@ func parseClientOptions(mode string, args []string) (*clientOptions, string, err
 	fs.BoolVar(&opts.tlsEnable, "tls", false, "")
 	fs.StringVar(&opts.tlsServerName, "tls-server-name", "", "")
 	fs.BoolVar(&opts.tlsInsecure, "tls-insecure", false, "")
+	// Stable device identity: two connections from the same device replace each
+	// other instead of piling up as separate members with separate addresses.
+	fs.StringVar(&opts.deviceID, "device-id", "", "")
 	if mode == "up" || mode == "mesh" {
 		fs.BoolVar(&opts.useTun, "tun", mode == "up", "")
 		fs.BoolVar(&opts.noTun, "no-tun", false, "")
@@ -346,6 +352,7 @@ func (o *clientOptions) toSDKConfig() *p2p.Config {
 	cfg.EscalateAfterMs = o.escalateMs
 	cfg.STUNSecondaries = o.stunList
 	cfg.LegacyMesh = o.legacyMesh
+	cfg.DeviceID = o.deviceID
 	return cfg
 }
 

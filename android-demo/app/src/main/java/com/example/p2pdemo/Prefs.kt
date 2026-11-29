@@ -3,6 +3,7 @@ package com.example.p2pdemo
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /** 连接参数与房间预设持久化：只有一份读写逻辑，UI 和服务都从这里取。 */
 object Prefs {
@@ -23,7 +24,21 @@ object Prefs {
     private const val KEY_DEBUG = "debug"
     private const val KEY_PLAINTEXT = "plaintext"
     private const val KEY_TARGET = "target_ip"
+    private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_PROFILES = "profiles_json"
+
+    /**
+     * 本机在房间里的身份，首次使用时生成并永久保存。服务器按它保证「一台设备只
+     * 占一个成员、一个虚拟 IP」：切网重连、甚至进程被杀后重启，都会顶掉自己那条
+     * 旧连接而不是留下一个没人认领的幻影成员。
+     */
+    fun deviceId(context: Context): String {
+        val p = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        p.getString(KEY_DEVICE_ID, null)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val fresh = UUID.randomUUID().toString()
+        p.edit().putString(KEY_DEVICE_ID, fresh).apply()
+        return fresh
+    }
 
     fun load(context: Context): ConnConfig {
         val p = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
