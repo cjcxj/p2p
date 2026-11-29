@@ -171,6 +171,29 @@ func TestReadLoopRoutesSTUNToSink(t *testing.T) {
 	}
 }
 
+// The expensive half of the escalation -- fanning the plant pool, one NAT mapping
+// per socket -- must wait for the cheap half to have its chance first, so a room
+// where the two ends simply started a few seconds apart does not spend the router's
+// session table on a guess.
+func TestEscalateStageHoldsThePlantFanBack(t *testing.T) {
+	w := 2 * time.Second
+	for _, tc := range []struct {
+		elapsed time.Duration
+		want    int
+	}{
+		{0, 0},
+		{w, 0},
+		{w + time.Millisecond, 1},
+		{3 * w, 1},
+		{3*w + time.Millisecond, 2},
+		{time.Minute, 2},
+	} {
+		if got := escalateStage(tc.elapsed, w); got != tc.want {
+			t.Fatalf("stage after %v = %d, want %d", tc.elapsed, got, tc.want)
+		}
+	}
+}
+
 // Pacing must never outlive teardown: a loop blocked on its slot still has to
 // exit when the peer is removed or the engine stops.
 func TestSendTurnReturnsOnStop(t *testing.T) {

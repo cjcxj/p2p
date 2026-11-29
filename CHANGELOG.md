@@ -18,6 +18,8 @@
 
 对另一条线的审计逐条对真实代码复核后落地（其 7 项里 4 项成立、2 项与代码不符、1 项当晚已修）。
 
+- **升级改成两级，昂贵的半步往后推**（`escalateStage`）：原先 `EscalateAfterMs`(2s) 一到就把 `planInfo` 与 `planMy` 同时置为对称，于是**同一步既开启喷射、又把 128 socket 的 plant 池全数铺开**——后者每个 socket 都要向 NAT 索取一条新映射，正是实测过能把家用路由器 conntrack 与蜂窝端口配额打穿的那一半，而触发它的场景常常只是两端启动差了几秒。现在 stage 1（>2s）只重判**对端**：开喷射、仍只走 socket 0，几乎不新增映射；stage 2（>3×窗口，默认 6s）才重判**自己**、展开 plant 池。代价说清楚：本机自己被误判成 cone 的场景，恢复时间由 2s 变成最多 6s。回归 `TestEscalateStageHoldsThePlantFanBack`（0/1/2 三段边界），既有 `TestNat34EscalatesMisdetectedCone`、`TestNat34EscalatePlusPoolRescuesRotating`、`TestNat34SelfMisdetectedConeEscalatesPlant` 全过。
+
 - **`block` 腿不再被 plant 的错峰降频误伤**（真自毁型 bug）：错峰条件 `(Socket+round)%8 != 0` 同时作用于 `plant` 与 `block`，而 block 的每个端点 `Socket` 恒为 0 —— 条件不轮转，只把整条 PBA 腿**每 8 轮放行 1 轮**，计划里写着 256 个目标，实际 7/8 的时间一个都不发。现在错峰只作用于 plant（它的每个端点带自己的 socket 索引，轮转是真有含义的）。回归 `TestProbeDeferredOnlyThinsPlant`：block/spray/public/pba/preserve/lan/upnp/ipv6 在任意轮都发；plant 每 socket 在任意 8 连续轮里恰好发 1 次；前两轮仍全量铺开。判定抽成 `probeDeferred` 以便单测。
 - **信令握手提到首次探测之前**：原顺序是 `detect()` → `Dial` → 合并 `sig.STUNServers()`，意味着**部署在服务器上配置的观测点永远赶不上第一次 NAT 分类**，而分类决定整套打洞计划。现在先握手、拿到下发列表、再探测（顺带清掉合并遗留的一段重复注释）。
 - **重播锚点前刷新公网映射**（补上一条既有机制的空转）：`OnRefreshNeeded`/`MsgPunchSync` 的设计目的就是「蜂窝重拨换了地址后告诉对端」，但它播报的是启动时那次 `detect` 的冻结结果——**地址真变了反而学不到**。新增 `punch.SetSTUNSink`：共享 socket 的唯一读者是打洞引擎，STUN 报文现在被分流出去而不是当作坏帧丢弃（`IsWireGuard` 之后的第二个 demux），SDK 用 `stun.RefreshRequest()` 发单发请求、按事务号在 sink 里配对，`sendPunchSync` 先刷再播。回归 `TestReadLoopRoutesSTUNToSink`（环回真跑一遍 readLoop，含卸载后不再投递）与 `TestOnSTUNDeliversOnlyThePendingAnswer`（事务号不符/非 STUN/空包都必须丢弃）。
