@@ -171,24 +171,32 @@ client_room_view() {
   } | grep -E '^10\.9\.0\.[0-9]+' | sort -u | tr '\n' ' '
 }
 
-build_and_push() {
-  say "构建客户端（arm64 推到设备，本机跑一份）"
+build_clients() {
+  say "构建客户端（arm64 + 本机）"
   # Remove the outputs first: a stale binary from an earlier run silently tests
   # old code, which is worse than a build failure.
   rm -f "$BIN" "$BIN.exe" "$HOST_BIN" "$HOST_BIN.exe"
-  (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$BIN" ./cmd/p2p) || return 1
-  (cd "$REPO" && CGO_ENABLED=0 go build -o "$HOST_BIN" ./cmd/p2p) || return 1
+  (CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$BIN" ./cmd/p2p) || return 1
+  (CGO_ENABLED=0 go build -o "$HOST_BIN" ./cmd/p2p) || return 1
   for candidate in "$HOST_BIN" "$HOST_BIN.exe"; do
     [ -f "$candidate" ] && HOST_BIN="$candidate" && break
   done
   [ -f "$HOST_BIN" ] || { echo "本机客户端构建产物缺失" >&2; return 1; }
+}
+
+# Push is separate from build: --skip-rebuild must not skip it. A device that
+# joined mid-session has never received the artifact, and silently running an
+# absent binary looks exactly like "that node refuses to join the room".
+push_clients() {
+  local missing=0
   for n in "${NODES[@]}"; do
     case "$n" in
       dev:*)
-        adb -s "${n#dev:}" push "$BIN" /data/local/tmp/p2p-consistency >/dev/null || return 1
-        adb -s "${n#dev:}" shell chmod 755 /data/local/tmp/p2p-consistency || return 1 ;;
+        adb -s "${n#dev:}" push "$BIN" /data/local/tmp/p2p-consistency >/dev/null || { echo "推送到 ${n#dev:} 失败" >&2; missing=1; }
+        adb -s "${n#dev:}" shell chmod 755 /data/local/tmp/p2p-consistency || missing=1 ;;
     esac
   done
+  return "$missing"
 }
 
 node_device_id() {
@@ -357,8 +365,9 @@ check_server_invariant_after_leave() {
 
 say "服务器: $SERVER   节点: ${NODES[*]}   （每轮一个独立房间）"
 if [ "$REBUILD" -eq 1 ]; then
-  build_and_push || { echo "构建/推送失败" >&2; exit 1; }
+  build_clients || { echo "构建失败" >&2; exit 1; }
 fi
+push_clients || { echo "推送到设备失败" >&2; exit 1; }
 if [ "$SELF" -eq 1 ]; then
   start_local_server 18080 || { echo "本地服务器启动失败" >&2; exit 1; }
   say "自托管模式：服务器 = $SERVER（本工作树构建），只验证代码本身"
