@@ -134,3 +134,21 @@ func TestMapNATPMPRespectsErrorCode(t *testing.T) {
 		t.Fatalf("got %v from a gateway that denied the request", got)
 	}
 }
+
+func TestDiscoverGatewaysIncludesFallbackAndDefault(t *testing.T) {
+	gws := discoverGateways(net.ParseIP("192.168.50.25"))
+	seen := map[string]bool{}
+	for _, g := range gws {
+		seen[g.String()] = true
+	}
+	if !seen["192.168.50.1"] || !seen["192.168.50.254"] {
+		t.Fatalf("discoverGateways missing .1/.254 heuristics: %v", gws)
+	}
+	if seen["192.168.50.25"] {
+		t.Fatalf("discoverGateways included self IP: %v", gws)
+	}
+	// Smoke check defaultGatewayIP does not panic and returns nil or valid IPv4.
+	if gw := defaultGatewayIP(net.ParseIP("127.0.0.1")); gw != nil && gw.To4() == nil {
+		t.Fatalf("defaultGatewayIP returned non-IPv4 %v", gw)
+	}
+}

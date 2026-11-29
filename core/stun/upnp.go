@@ -36,12 +36,13 @@ func MapExternalUDP(localIP net.IP, internalPort int, budget time.Duration) *net
 		return nil
 	}
 	if budget <= 0 {
-		budget = 400 * time.Millisecond
+		budget = 1200 * time.Millisecond
 	}
-	resCh := make(chan *net.UDPAddr, 2)
+	resCh := make(chan *net.UDPAddr, 4)
 	var wg sync.WaitGroup
 
-	if gw := guessGateway(localIP); gw != nil {
+	for _, gw := range discoverGateways(localIP) {
+		gw := gw
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -78,6 +79,36 @@ func MapExternalUDP(localIP net.IP, internalPort int, budget time.Duration) *net
 	case <-time.After(budget):
 		return nil
 	}
+}
+
+// discoverGateways collects likely NAT-PMP gateway candidates: the OS default
+// route gateway when discoverable, followed by the .1 and .254 heuristics.
+func discoverGateways(localIP net.IP) []net.IP {
+	ip4 := localIP.To4()
+	if ip4 == nil || ip4.IsLoopback() || ip4.IsUnspecified() {
+		return nil
+	}
+	var out []net.IP
+	seen := map[string]bool{}
+	add := func(g net.IP) {
+		g4 := g.To4()
+		if g4 == nil || g4.IsLoopback() || g4.IsUnspecified() || g4.Equal(ip4) || seen[g4.String()] {
+			return
+		}
+		seen[g4.String()] = true
+		out = append(out, g4)
+	}
+	if gw := defaultGatewayIP(ip4); gw != nil {
+		add(gw)
+	}
+	add(guessGateway(ip4))
+	if ip4.IsPrivate() {
+		gw254 := make(net.IP, 4)
+		copy(gw254, ip4)
+		gw254[3] = 254
+		add(gw254)
+	}
+	return out
 }
 
 // guessGateway is the x.y.z.1 heuristic most residential and office gateways use.

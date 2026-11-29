@@ -177,12 +177,6 @@ func (c *Client) ConcurrentBindAll(addrs []*net.UDPAddr, timeout time.Duration) 
 // waits for the matching response. It returns the response and the source
 // address it arrived from.
 func (c *Client) BindRequest(changeIP, changePort bool) (*Message, *net.UDPAddr, error) {
-	req := NewBindingRequest()
-	if changeIP || changePort {
-		req.SetChangeRequest(changeIP, changePort)
-	}
-	req.AddSoftware("p2p")
-
 	retries := c.Retries
 	if retries <= 0 {
 		retries = 2
@@ -191,9 +185,29 @@ func (c *Client) BindRequest(changeIP, changePort bool) (*Message, *net.UDPAddr,
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
+	return c.bindRequestWith(changeIP, changePort, timeout, retries)
+}
 
+func (c *Client) bindRequestWith(changeIP, changePort bool, timeout time.Duration, retries int) (*Message, *net.UDPAddr, error) {
+	if c.Conn == nil || c.Server == nil {
+		return nil, nil, errors.New("stun: missing conn or server")
+	}
+	req := NewBindingRequest()
+	if changeIP || changePort {
+		req.SetChangeRequest(changeIP, changePort)
+	}
+	req.AddSoftware("p2p")
+
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	if retries < 0 {
+		retries = 0
+	}
+
+	raw := req.Encode()
 	for attempt := 0; attempt <= retries; attempt++ {
-		if _, err := c.Conn.WriteTo(req.Encode(), c.Server); err != nil {
+		if _, err := c.Conn.WriteTo(raw, c.Server); err != nil {
 			return nil, nil, err
 		}
 		deadline := time.Now().Add(timeout)
@@ -238,6 +252,16 @@ func (c *Client) BindOnce() (*Message, *net.UDPAddr, error) {
 	return c.BindRequest(false, false)
 }
 
+// RefreshRequest returns a plain binding request and the transaction id its answer
+// must carry. It exists for a caller that owns the socket but not its reader: the
+// punch engine runs the only read loop on the session's shared UDP socket, so
+// BindOnce would consume the reply the SDK is waiting for. Write these bytes, then
+// match the answer in the engine's STUN sink (Punch.SetSTUNSink).
+func RefreshRequest() (payload []byte, tid [12]byte) {
+	m := NewBindingRequest()
+	return m.Encode(), m.TID
+}
+
 // secondaryProbe sends one plain binding request to an alternate destination.
 // These probes are what separates a symmetric NAT from a cone one, and an
 // alternate STUN is usually farther away than the operator's own server, so
@@ -271,22 +295,37 @@ func (c *Client) secondaryProbe(addr *net.UDPAddr, until time.Time) (*Message, e
 // STUN servers. A single-port deployment -- which is what a combined
 // signaling+STUN server normally is -- answers on the primary port only,
 // so the public ones are what make symmetric detection work at all.
+// Hostname resolutions run concurrently so a slow DNS entry cannot stall the
+// rest of the observation list.
 func (c *Client) secondaryAddrs() []*net.UDPAddr {
 	list := c.Secondaries
 	if len(list) == 0 {
 		list = DefaultSecondaries
 	}
+	resolved := make([][]*net.UDPAddr, len(list))
+	var wg sync.WaitGroup
+	for i, s := range list {
+		wg.Add(1)
+		go func(idx int, spec string) {
+			defer wg.Done()
+			resolved[idx] = ResolveAllUDPAddr(spec)
+		}(i, s)
+	}
+	wg.Wait()
+
 	out := make([]*net.UDPAddr, 0, len(list)+1)
 	seen := map[string]bool{}
 	if c.Server != nil && c.Server.IP != nil {
-		out = append(out, &net.UDPAddr{IP: c.Server.IP, Port: c.Server.Port + 1})
+		alt := &net.UDPAddr{IP: c.Server.IP, Port: c.Server.Port + 1}
+		out = append(out, alt)
+		seen[alt.String()] = true
 		seen[c.Server.String()] = true
 	}
-	for _, s := range list {
+	for _, group := range resolved {
 		// A hostname may carry several A records; probe each so one configured
 		// multi-homed STUN contributes several observation destinations, widening
 		// the enumerable egress pool on a rotating CGNAT.
-		for _, addr := range ResolveAllUDPAddr(s) {
+		for _, addr := range group {
 			if addr == nil {
 				continue
 			}
@@ -346,8 +385,8 @@ func (c *Client) observeEgressIPs(addrs []*net.UDPAddr, per, budget time.Duratio
 				return
 			}
 			defer uc.Close()
-			pc := &Client{Conn: uc, Server: dst, Retries: 0, Timeout: per}
-			msg, _, err := pc.BindRequest(false, false)
+			pc := &Client{Conn: uc, Server: dst}
+			msg, _, err := pc.bindRequestWith(false, false, per, 1)
 			if err != nil {
 				return
 			}
