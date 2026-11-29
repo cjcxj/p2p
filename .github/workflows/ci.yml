@@ -7,10 +7,46 @@ name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [master, win-client]
   pull_request:
 
 jobs:
+  windows-gui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.5"
+          cache: true
+
+      - name: vet Windows GUI (linux & windows targets)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go vet ./cmd/p2p-gui
+          GOOS=windows GOARCH=amd64 go vet ./cmd/p2p-gui
+
+      - name: unit test Windows GUI package
+        run: go test -race -v ./cmd/p2p-gui
+
+      - name: build p2p-gui.exe (windows/amd64, CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          mkdir -p /tmp/win-gui-out
+          go build -trimpath -ldflags "-s -w -H windowsgui" -o /tmp/win-gui-out/p2p-gui.exe ./cmd/p2p-gui
+          go build -trimpath -ldflags "-s -w" -o /tmp/win-gui-out/p2p.exe ./cmd/p2p
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2p-gui-win-amd64
+          path: /tmp/win-gui-out/*.exe
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -23,7 +59,9 @@ jobs:
           cache: true
 
       - name: vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./cmd/p2p-gui
 
       # The simulated-network suites are the long pole: they measure collision
       # probability, so each trial runs a real punching loop, and the race
@@ -31,13 +69,14 @@ jobs:
       - name: test (race detector)
         run: go test -race -timeout 40m ./...
 
-      - name: cross-compile server/client for linux and windows
+      - name: cross-compile server/client and Windows GUI
         env:
           CGO_ENABLED: "0"
         run: |
           GOOS=linux   GOARCH=amd64 go build -o /tmp/p2p-linux   ./cmd/p2p
           GOOS=linux   GOARCH=arm64 go build -o /tmp/p2p-arm64   ./cmd/p2p
           GOOS=windows GOARCH=amd64 go build -o /tmp/p2p-win.exe ./cmd/p2p
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui" -o /tmp/p2p-gui.exe ./cmd/p2p-gui
 
       - name: build the Go SDK for android/arm64 (no cgo needed for the pure-Go path)
         env:

@@ -1,5 +1,5 @@
 # Builds the unified P2P CLI (plus p2p-server/p2p-client compatibility
-# copies) for Windows and Linux, and the Android AAR.
+# copies) for Windows and Linux, the Windows GUI (p2p-gui.exe), and the Android AAR.
 # Requires: Go, gomobile, Android SDK/NDK (for the AAR only).
 
 $ErrorActionPreference = "Stop"
@@ -11,13 +11,14 @@ $AarDir = Join-Path $Root "android"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 New-Item -ItemType Directory -Force -Path $AarDir | Out-Null
 
-function Build-Go([string]$Name, [string]$Pkg, [string]$GOOS, [string]$GOARCH, [string]$Ext) {
+function Build-Go([string]$Name, [string]$Pkg, [string]$GOOS, [string]$GOARCH, [string]$Ext, [string]$ExtraLdflags = "") {
     Write-Host "==> building $Name ($GOOS/$GOARCH)"
     $env:GOOS = $GOOS
     $env:GOARCH = $GOARCH
     $env:CGO_ENABLED = "0"
     $out = Join-Path $OutDir "$Name$Ext"
-    & go build -trimpath -ldflags "-s -w" -o $out ./cmd/$Pkg
+    $ldflags = "-s -w $ExtraLdflags".Trim()
+    & go build -trimpath -ldflags $ldflags -o $out ./cmd/$Pkg
     if ($LASTEXITCODE -ne 0) { throw "build $Name failed" }
     Write-Host "    -> $out"
 }
@@ -28,6 +29,7 @@ function Build-Go([string]$Name, [string]$Pkg, [string]$GOOS, [string]$GOARCH, [
 Build-Go "p2p" "p2p" "windows" "amd64" ".exe"
 Copy-Item (Join-Path $OutDir "p2p.exe") (Join-Path $OutDir "p2p-server.exe") -Force
 Copy-Item (Join-Path $OutDir "p2p.exe") (Join-Path $OutDir "p2p-client.exe") -Force
+Build-Go "p2p-gui" "p2p-gui" "windows" "amd64" ".exe" "-H windowsgui"
 Build-Go "p2p" "p2p" "linux"   "amd64" "-linux"
 Copy-Item (Join-Path $OutDir "p2p-linux") (Join-Path $OutDir "p2p-server-linux") -Force
 Copy-Item (Join-Path $OutDir "p2p-linux") (Join-Path $OutDir "p2p-client-linux") -Force
