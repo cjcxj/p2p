@@ -42,8 +42,8 @@ class MeshVpnService : VpnService(), VpnCapability {
                 START_NOT_STICKY
             }
             ACTION_START -> {
-                // 连房间和挂网卡都由控制器完成，它才知道现在用的是哪一个会话。
-                meshController(this).startAll()
+                // 只允许恢复"用户本来就该在房间里"的会话，绝不在这里新建一条。
+                meshController(this).restoreIfWanted()
                 START_NOT_STICKY
             }
             else -> {

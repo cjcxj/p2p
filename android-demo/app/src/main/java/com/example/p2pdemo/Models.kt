@@ -152,6 +152,8 @@ data class MeshUiState(
     val localIp: String = "",
     val subnet: String = "",
     val natType: String = "",
+    // 实际加入的房间。config.room 只是"下次接入用"的草稿，界面上两者不能混为一谈。
+    val joinedRoom: String = "",
     val networkLabel: String = "检测中",
     val wakeLockHeld: Boolean = false,
     val peers: List<PeerRow> = emptyList(),

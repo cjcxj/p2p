@@ -310,7 +310,8 @@ private fun OverviewDashboard(
                     Text(
                         text = when {
                             state.localIp.isNotEmpty() -> "子网 ${state.subnet.ifEmpty { "10.9.0.0/24" }} · 点击 IP 可复制"
-                            state.config.isValid -> "房间 #${state.config.room} · 纯直连 WireGuard 打洞"
+                            state.hasSession -> "房间 #${state.joinedRoom.ifEmpty { state.config.room }} · 纯直连 WireGuard 打洞"
+                            state.config.isValid -> "未接入 · 将进入 #${state.config.room}"
                             else -> "点击下方按钮填写或粘贴 p2p:// 分享链接"
                         },
                         style = MaterialTheme.typography.bodySmall,

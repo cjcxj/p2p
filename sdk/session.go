@@ -1,7 +1,6 @@
 package p2p
 
 import (
-	"bytes"
 	"crypto/ecdh"
 	"crypto/tls"
 	"errors"
@@ -128,10 +127,6 @@ type remote struct {
 	// endpoint is often identical after a reconnect from the same network, and
 	// the stale key inside the tunnel would keep the link dark.
 	wgApplied     tunnelPeer
-	// confirmed is set only by a frame that arrived *through the data plane*: the
-	// one piece of evidence that proves the path works in both directions.
-	confirmed     bool
-	confirming    bool
 	bytesSent     uint64
 	bytesReceived uint64
 }
@@ -428,7 +423,11 @@ func (s *Session) MemberAt(i int) *Member {
 func (s *Session) memberList() []*Member {
 	out := make([]*Member, 0, len(s.peers))
 	for _, r := range s.peers {
-		m := &Member{PeerID: r.id.String(), Connected: r.connected, Confirmed: r.confirmed, Transport: r.transport, Endpoint: r.endpoint, BytesSent: r.bytesSent, BytesReceived: r.bytesReceived}
+		confirmed := false
+		if tun := s.tunnel; tun != nil && r.wgApplied.pub != "" {
+			confirmed = tun.Handshook(r.wgApplied.pub)
+		}
+		m := &Member{PeerID: r.id.String(), Connected: r.connected, Confirmed: confirmed, Transport: r.transport, Endpoint: r.endpoint, BytesSent: r.bytesSent, BytesReceived: r.bytesReceived}
 		if r.vip != nil {
 			m.VirtualIP = r.vip.String()
 		}
@@ -565,84 +564,36 @@ func (s *Session) sendToMesh(dst net.IP, data []byte) error {
 	return m.SendTo(dst, data)
 }
 
-// confirmTag prefixes a data-plane confirmation frame. The punch layer's
-// "connected" is one-way evidence -- we saw a packet from the peer -- and that is
-// exactly why two nodes can show different states for the same link. Only a frame
-// that arrives *through the data plane* proves both directions work, so that is
-// what the UI is allowed to call a direct link. EasyTier settles the same question
-// with a SYN/SACK handshake in its tunnel layer; this is the same idea at our size.
-const confirmTag = "\x00p2p-confirm:"
-
-// handleConfirm consumes a confirmation frame and answers the first request.
-// Reports whether the payload was one, so user data stays untouched.
-func (s *Session) handleConfirm(src net.IP, payload []byte) bool {
-	if !bytes.HasPrefix(payload, []byte(confirmTag)) {
-		return false
-	}
-	s.mu.Lock()
-	var r *remote
-	for _, x := range s.peers {
-		if x.vip != nil && x.vip.Equal(src) {
-			r = x
-			break
-		}
-	}
-	var vip net.IP
-	first := false
-	if r != nil {
-		first = !r.confirmed
-		r.confirmed = true
-		vip = r.vip
-	}
-	s.mu.Unlock()
-	// 认得出是确认帧就一定吞掉：哪怕对端还没登记，它也不是用户数据。
-	if first && vip != nil && len(payload) == len(confirmTag)+1 && payload[len(confirmTag)] == '?' {
-		_ = s.sendToMesh(vip, []byte(confirmTag+"!"))
-	}
-	return true
-}
-
-// confirmLoop asks a freshly linked peer for two-way proof until an answer comes
-// back. One request every 1.5s for 15s rides out a path that is still settling, and
-// it stops the moment the peer confirms.
-func (s *Session) confirmLoop(id protocol.PeerID, vip net.IP) {
-	s.mu.Lock()
-	if r := s.peers[id.String()]; r == nil || r.confirming || r.confirmed {
-		s.mu.Unlock()
-		return
-	} else {
-		r.confirming = true
-	}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if r := s.peers[id.String()]; r != nil {
-			r.confirming = false
-		}
-		s.mu.Unlock()
-	}()
-	req := []byte(confirmTag + "?")
+// watchHandshake is the only liveness check a link needs: WireGuard either answers
+// the handshake or it does not. If the endpoint we just installed stays silent for
+// ten seconds, that claim of a direct path was wrong -- ask the peer to re-announce
+// and let the engine search again, instead of showing a direct link nobody can use.
+func (s *Session) watchHandshake(id protocol.PeerID) {
 	for i := 0; i < 10; i++ {
 		s.mu.Lock()
 		r := s.peers[id.String()]
-		done := r == nil || r.confirmed || s.closed
+		done := r == nil || s.closed
+		var pub string
+		if r != nil {
+			pub = r.wgApplied.pub
+		}
+		tun := s.tunnel
 		s.mu.Unlock()
 		if done {
 			return
 		}
-		_ = s.sendToMesh(vip, req)
+		if tun != nil && pub != "" && tun.Handshook(pub) {
+			return
+		}
 		select {
 		case <-s.done:
 			return
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(time.Second):
 		}
 	}
-	// 15 秒都没等到数据面回帧：这条"已连通"只是单向的。按未连通处理，让引擎重新搜，
-	// 并摘掉 mesh 里那条死链——否则界面会一直挂着一个并不通的"直连"，而另一台已经
-	// 把它标成打洞中，两边继续各说各话。
 	s.mu.Lock()
 	r := s.peers[id.String()]
-	if r == nil || r.confirmed || s.closed {
+	if r == nil || s.closed {
 		s.mu.Unlock()
 		return
 	}
@@ -945,11 +896,6 @@ func (s *Session) run(room string) {
 	meshNode.OnData = func(src net.IP, payload []byte) error {
 		payload = s.openInbound(src, payload)
 		if payload == nil {
-			return nil
-		}
-		// 确认帧在 mesh 解包之后才认：sendToMesh 套的那层路由头会让前缀检查失效，
-		// 拦截放在这里，既不会把帧当聊天消息，也不影响用户数据。
-		if s.handleConfirm(src, payload) {
 			return nil
 		}
 		s.mu.Lock()
@@ -1593,6 +1539,17 @@ func (s *Session) onPeerCandidate(m protocol.Message, restart bool) {
 	if err != nil {
 		return
 	}
+	// 对端公网地址和我们一样 = 两台挂在同一个 NAT 后面。计划据此只试 lan+public，
+	// 不朝自家路由器喷上千个端口（见 planTargets 的同出口分支）。
+	s.mu.Lock()
+	var myPub net.IP
+	if s.det != nil && s.det.MappedAddr != nil {
+		myPub = s.det.MappedAddr.IP
+	}
+	s.mu.Unlock()
+	if myPub != nil && info.PublicAddr != nil && info.PublicAddr.IP.Equal(myPub) {
+		info.SameEgress = true
+	}
 	key := s.negotiateDataKey(senderID, c.X25519Pub)
 	s.mu.Lock()
 	// record the peer's virtual address and negotiated key
@@ -1720,7 +1677,7 @@ func (s *Session) onPeerConnected(id protocol.PeerID, transport, endpoint string
 	}
 	s.tunMu.Unlock()
 	if vipIP != nil {
-		go s.confirmLoop(peerID, vipIP)
+		go s.watchHandshake(peerID)
 	}
 }
 

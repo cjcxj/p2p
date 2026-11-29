@@ -168,6 +168,11 @@ func (t *Tunnel) recoverHandshake(pubHex, endpoint, vip string) {
 	}
 }
 
+// Handshook reports whether the peer completed a Noise handshake. This is the only
+// two-way proof a link works: WireGuard's handshake needs both sides to answer, and
+// every endpoint change (AddPeer) starts a fresh one.
+func (t *Tunnel) Handshook(pubHex string) bool { return t.handshook(pubHex) }
+
 // handshook reports whether the peer completed a Noise handshake.
 func (t *Tunnel) handshook(pubHex string) bool {
 	var buf bytes.Buffer

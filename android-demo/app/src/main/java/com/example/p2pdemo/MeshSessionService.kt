@@ -57,10 +57,10 @@ class MeshSessionService : Service() {
                 // 系统把服务拉起来时 intent 是 null（进程被杀后的重启）。用户没有说要
                 // 离开，就把会话接回来：会话属于服务，不该跟 Activity 或进程的生死走。
                 val ctl = meshController(this)
-                if (!ctl.state.value.hasSession && Prefs.sessionWanted(this)) {
-                    log("进程被系统回收后按上次状态恢复会话")
-                    ctl.startAll()
-                } else if (!ctl.state.value.hasSession) {
+                if (Prefs.sessionWanted(this)) {
+                    ctl.restoreIfWanted()
+                }
+                if (!ctl.state.value.hasSession) {
                     releaseWakeLock()
                     stopSelf()
                     return START_NOT_STICKY
@@ -125,7 +125,9 @@ class MeshSessionService : Service() {
             )
         }
         val st = runCatching { meshController(this).state.value }.getOrNull()
-        val room = st?.config?.room?.ifEmpty { "—" } ?: "—"
+        // 显示**实际加入**的房间；config.room 只是下次接入的草稿。
+        val room = st?.joinedRoom?.takeIf { it.isNotEmpty() }
+            ?: st?.config?.room?.ifEmpty { "—" } ?: "—"
         val ipPart = st?.localIp?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""
         val modePart = when (st?.tunnel) {
             TunnelPhase.On -> "虚拟网卡运行中 · 直连 ${st.directPeers}/${st.peers.size}"

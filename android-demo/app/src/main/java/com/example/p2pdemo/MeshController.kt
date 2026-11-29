@@ -23,28 +23,13 @@ import p2p.SocketProtector
 import java.util.UUID
 
 /**
- * 切网之后到底要不要拆掉整段会话。默认**不拆**，而且要给出证据才拆：
- *
- * - 套接字没 bind 到 Network 句柄，新默认网卡一确立，同一个套接字就从新地址发包，
- *   所以「网卡换了」本身不构成重建理由；
- * - 过期的只是「别人以为我们在哪」这份知识，`Session.refreshNetwork()` 已经补上了；
- * - 信令真死了，SDK 自己会带同一个 `device_id` 重连，服务器打的是 resumed——成员槽和
- *   虚拟 IP 都不变，别的节点看不见这次抖动。
- *
- * 于是只剩两种值得重建的时刻：状态机已经不连着（[connected] 假），或者 SDK 的重连周期
- * 彻底放弃（[controlAlive] 假——房间视图就此冻结，只有重建会话能救）。[busy] 时不动手，
- * 免得和用户手点的重连打架。
- */
-internal fun needsSessionRebuild(connected: Boolean, controlAlive: Boolean, busy: Boolean): Boolean =
-    (!connected || !controlAlive) && !busy
-
-/**
  * 全应用唯一的组网会话控制器。
  *
  * - 会话级灭屏保活由 [MeshSessionService] 承担（无论虚拟网卡是否开启都会持有 WakeLock）。
  * - 虚拟网卡能力由 [MeshVpnService] 通过 [VpnBridge] 借出；关闭网卡时只停 VPN 服务，不释放会话保活。
- * - [NetworkMonitor] 只报默认网络的变化：变了就重测公网映射并通告给每个节点，
- *   只有连状态机和信令重连都救不回来时才重建整段会话（见 [needsSessionRebuild]）。
+ * - [NetworkMonitor] 只报默认网络的变化：变了就重测公网映射并通告给每个节点。
+ *   网络事件**永远不会**拆会话——会话的生死只由本类在用户命令下改变，恢复只走
+ *   [restoreIfWanted]（由保活服务/ VPN 服务触发）。
  */
 class MeshController(context: Context) {
 
@@ -85,8 +70,6 @@ class MeshController(context: Context) {
     private var echoServer: TcpEchoServer? = null
     private var networkReconnectJob: Job? = null
 
-    /** 上一次因为网络回调重建会话的时刻（单调钟），用来压掉无线电抖动引发的连拆。 */
-    private var lastNetworkRebuildAt = 0L
 
     private val networkMonitor = NetworkMonitor(appContext) { prev, next ->
         onPhysicalNetworkChanged(prev, next)
@@ -130,6 +113,17 @@ class MeshController(context: Context) {
         scope.launch { lifecycle.withLock { doConnect(currentConfig()) } }
     }
 
+    /**
+     * 恢复入口的唯一实现：用户上次没有主动离开（sessionWanted）时把会话接回来。
+     * 保活服务的粘性重启、VPN 服务的 ACTION_START、Activity 打开都只能调它，
+     * 不许各自去建会话——会话的主人只有一个。
+     */
+    fun restoreIfWanted() {
+        if (_state.value.hasSession || !Prefs.sessionWanted(appContext)) return
+        log(LogKind.Info, "按上次状态恢复会话")
+        startAll()
+    }
+
     /** 重建会话（切网或手动刷新打洞通道时使用），若原先已开虚拟网卡则自动恢复。 */
     fun reconnect() {
         scope.launch {
@@ -155,8 +149,6 @@ class MeshController(context: Context) {
 
     fun disconnect() {
         Prefs.setSessionWanted(appContext, false)
-        networkReconnectJob?.cancel()
-        networkReconnectJob = null
         scope.launch {
             lifecycle.withLock {
                 doSetTunnel(false, "离开房间前已收掉虚拟网卡")
@@ -332,35 +324,14 @@ class MeshController(context: Context) {
             VpnBridge.refreshUnderlyingNetworks()
         }
         val st = _state.value
-        val cfg = activeConfig ?: st.config
-        if (!st.hasSession || !cfg.autoReconnectOnNetworkChange || next == NetworkMonitor.OFFLINE) {
+        if (!st.hasSession || next == NetworkMonitor.OFFLINE) {
             return
         }
-        // 换网卡**不是**换会话。套接字从没 bind 到具体的 Network 句柄，新的默认网卡一确立，
-        // 同一个套接字就从新地址发包了；会过期的只有「别人以为我们在哪」这一份知识，所以
-        // 该做的是重测映射 + 通告，而不是 leave + 重新入房（后者会让服务器记一对 joined/left，
-        // 房间里每个节点都得为了这一台手机的省电策略重打一遍洞）。
+        // 换网卡**不是**换会话，这是全应用唯一允许对网络事件做的事：重测公网映射并把新地址
+        // 通告给每个已知节点。会话的生死只归 MeshSessionService；信令断了由 SDK 自己带
+        // device_id 重连（服务器打 resumed，VIP 不变），SDK 放弃时服务会重拉会话。
+        // 这里以前还会在 60 秒后"按证据"重建会话——那是第四个能拆会话的地方，已删除。
         scope.launch { runCatching { session?.refreshNetwork() } }
-        // 兜底要等证据：给 SDK 的重连（带 device_id，服务器打 resumed、VIP 不变）留出时间，
-        // 只有信令确实没救回来才重建整段会话。
-        networkReconnectJob?.cancel()
-        networkReconnectJob = scope.launch {
-            delay(REBUILD_CHECK_MS)
-            val st = _state.value
-            val alive = runCatching { session?.signalingAlive() ?: false }.getOrDefault(false)
-            if (!needsSessionRebuild(st.phase == SessionPhase.Connected, alive, st.busy)) {
-                log(LogKind.Info, "切换后会话仍然可用，保留现有直连不重建")
-                return@launch
-            }
-            val now = SystemClock.elapsedRealtime()
-            if (lastNetworkRebuildAt != 0L && now - lastNetworkRebuildAt < REBUILD_MIN_INTERVAL_MS) {
-                log(LogKind.Info, "信令未恢复，但 ${REBUILD_MIN_INTERVAL_MS / 1000} 秒内刚重建过，本次再等一轮")
-                return@launch
-            }
-            lastNetworkRebuildAt = now
-            log(LogKind.Info, "切换后信令也没能恢复，重建会话…")
-            reconnect()
-        }
     }
 
     // ---------- 会话 ----------
@@ -414,6 +385,7 @@ class MeshController(context: Context) {
                 }
                 // 会话归服务管：进程被杀后服务重启会据此自动恢复，不再等用户点。
                 Prefs.setSessionWanted(appContext, true)
+                updateState { copy(joinedRoom = cfg.room) }
                 log(LogKind.Info, "已接入房间 ${cfg.room}：本机 $vip，NAT $nat")
                 startEcho()
                 snapshot()
@@ -477,6 +449,7 @@ class MeshController(context: Context) {
         updateState {
             copy(
                 phase = SessionPhase.Closed,
+                joinedRoom = "",
                 localId = "",
                 localIp = "",
                 subnet = "",
@@ -746,9 +719,6 @@ class MeshController(context: Context) {
         private const val VIP_POLL_MS = 150L
         private const val BRIDGE_TIMEOUT_MS = 2_000L
         private const val BRIDGE_POLL_MS = 100L
-        // SDK 一轮信令重连最长约 45 秒（1+2+4+8+15+15），兜底要等它先跑完。
-        private const val REBUILD_CHECK_MS = 60_000L
-        private const val REBUILD_MIN_INTERVAL_MS = 30_000L
         private const val MAX_LOGS = 400
         private const val MAX_MESSAGES = 200
         private const val DEFAULT_SUBNET = "10.9.0.0/24"
