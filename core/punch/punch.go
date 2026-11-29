@@ -649,6 +649,21 @@ func punchBackoffFor(deep int) time.Duration {
 	return punchBackoff[deep]
 }
 
+// nextBackoffStep decides the backoff depth for the next round: any inbound packet
+// resets it, silence deepens it.
+//
+// Note this only ever applies while a peer is still unreachable -- as soon as a
+// probe is answered the engine marks the link and drops into keepalive, so "the
+// peer answered" ends the hunt rather than speeding it back up. The reset matters
+// for partial progress: a peer whose acks arrive but whose data path keeps failing
+// must not be pushed out to a 64-second cadence.
+func nextBackoffStep(deep int, sawInbound bool) int {
+	if sawInbound {
+		return 0
+	}
+	return deep + 1
+}
+
 // trySymPunch takes the engine-wide right to run a birthday spray.
 //
 // Only one peer may spray at a time. The quantity a home router or a CGNAT runs
@@ -901,11 +916,7 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				cur.mu.Lock()
 				sawAfter := cur.lastSeen
 				cur.mu.Unlock()
-				if sawAfter.After(sawBefore) {
-					deep = 0
-				} else {
-					deep++
-				}
+				deep = nextBackoffStep(deep, sawAfter.After(sawBefore))
 				if d := punchBackoffFor(deep); d > wait {
 					wait = d
 				}
