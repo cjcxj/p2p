@@ -732,26 +732,32 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				return
 			}
 		}
-		if s := escalateStage(time.Since(start), escalateAfter); s > stage {
-			stage = s
-			planInfo.Type = stun.NatSymmetric
-			if stage >= 2 {
-				planMy.Type = stun.NatSymmetric
-			}
-			nt := planTargets(planMy, planInfo, cfg, round)
-			replanned := punchEps[:0]
-			for i := range nt {
-				if nt[i].Kind == "spray" {
-					spraying = true
+		// Only an unlinked peer escalates. This check sits after the connected
+		// branch, and a connected peer inside its upgrade window falls through here
+		// every round -- without this guard it logged a false "not connected",
+		// re-planned a plan it was not using, and raised maxTier mid-upgrade.
+		if !connected {
+			if s := escalateStage(time.Since(start), escalateAfter); s > stage {
+				stage = s
+				planInfo.Type = stun.NatSymmetric
+				if stage >= 2 {
+					planMy.Type = stun.NatSymmetric
 				}
-				replanned = append(replanned, nt[i])
-			}
-			punchEps = replanned
-			maxTier = maxPlannedTier(punchEps)
-			if stage == 1 {
-				p.logf("peer %s: not connected after %s, escalating the peer to hard spray (plant pool held back)", id.String()[:8], escalateAfter)
-			} else {
-				p.logf("peer %s: still not connected after %s, also treating ourselves as hard and fanning the plant pool", id.String()[:8], 3*escalateAfter)
+				nt := planTargets(planMy, planInfo, cfg, round)
+				replanned := punchEps[:0]
+				for i := range nt {
+					if nt[i].Kind == "spray" {
+						spraying = true
+					}
+					replanned = append(replanned, nt[i])
+				}
+				punchEps = replanned
+				maxTier = maxPlannedTier(punchEps)
+				if stage == 1 {
+					p.logf("peer %s: not connected after %s, escalating the peer to hard spray (plant pool held back)", id.String()[:8], escalateAfter)
+				} else {
+					p.logf("peer %s: still not connected after %s, also treating ourselves as hard and fanning the plant pool", id.String()[:8], 3*escalateAfter)
+				}
 			}
 		}
 		wait := interval
