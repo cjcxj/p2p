@@ -22,6 +22,10 @@ func peerInfo(t stun.NATType, pub *net.UDPAddr, step int) NATInfo {
 // When the peer announces its covering pool, the spray leg must widen to the
 // whole block so the missing egress IP is targeted -- here the sampled set
 // {114,98,110,106} collapses to 111.55.212.96/27, which also contains .102.
+//
+// A round is bounded and rotates, so the un-sampled address is reached a few
+// rounds later rather than in the first one: what must never regress is that it
+// gets a window at all, and that no single round outlives the connect window.
 func TestPlanTargetsSprayCoversAnnouncedPool(t *testing.T) {
 	cfg := Config{SymmetricSpray: 16, PredictionSockets: 1}
 	peer := NATInfo{
@@ -30,16 +34,25 @@ func TestPlanTargetsSprayCoversAnnouncedPool(t *testing.T) {
 		PublicIPs:  []net.IP{net.ParseIP("111.55.212.98"), net.ParseIP("111.55.212.110"), net.ParseIP("111.55.212.106")},
 		PoolCIDR:   &net.IPNet{IP: net.ParseIP("111.55.212.96").To4(), Mask: net.CIDRMask(27, 32)},
 	}
-	eps := planTargets(NATInfo{Type: stun.NatPortRestrictedCone}, peer, cfg, 0)
+	my := NATInfo{Type: stun.NatPortRestrictedCone}
+	roundBudget := hotIPsPerRound*cfg.SymmetricSpray + hotIPsPerRound*coldSprayFloor
 
 	seen := map[string]bool{}
-	for _, e := range eps {
-		if e.Kind == "spray" {
+	for round := 0; round < 8; round++ {
+		spray := 0
+		for _, e := range planTargets(my, peer, cfg, round) {
+			if e.Kind != "spray" {
+				continue
+			}
+			spray++
 			seen[e.Addr.IP.String()] = true
+		}
+		if spray > roundBudget {
+			t.Fatalf("round %d sprayed %d targets, want at most %d", round, spray, roundBudget)
 		}
 	}
 	if !seen["111.55.212.102"] {
-		t.Fatalf("spray must cover the un-sampled pool address .102, got IPs %v", keys(seen))
+		t.Fatalf("spray never covered the un-sampled pool address .102, got IPs %v", keys(seen))
 	}
 	// Sampled addresses must still be sprayed (pool widens, never replaces).
 	for _, ip := range []string{"111.55.212.114", "111.55.212.98", "111.55.212.110", "111.55.212.106"} {

@@ -125,6 +125,22 @@ func (d *Detection) PublicAddr() string {
 // Returns nil when there is nothing to expand (fewer than two distinct IPv4
 // addresses) or when the samples are too far apart to be one carrier block
 // (covering prefix shorter than /20), so an absurd range is never announced.
+// poolMaxHosts bounds the block CoveringPool will announce: 64 addresses is what
+// one spray round can actually walk. Wider blocks cannot be covered inside the
+// connect window, and announcing them only multiplies the target count.
+const poolMaxHosts = 64
+
+// CoveringPool announces the block of at most poolMaxHosts addresses that holds
+// the largest number of the sampled egress addresses.
+//
+// The old form took the longest common prefix over every sample, which one
+// outlier destroys: the field sample {223.104.77.183, .68.177, .68.179, .68.183}
+// collapses to 223.104.64.0/20 -- 4096 addresses, unsprayable -- when the three
+// .68 addresses are a /29 (176-183) and .77.183 simply belongs to another
+// destination bucket. Most-samples-in-a-small-block keeps the useful cluster and
+// still covers the Unicom case, whose four samples straddle several /29s but sit
+// together in one /27. Addresses left out of the block are not lost: they are
+// published individually as sampled candidates and sprayed at full window.
 func (d *Detection) CoveringPool() *net.IPNet {
 	if d.MappedAddr == nil {
 		return nil
@@ -148,22 +164,50 @@ func (d *Detection) CoveringPool() *net.IPNet {
 	if len(ips) < 2 {
 		return nil
 	}
-	first := u32(ips[0])
-	var diff uint32
-	for _, ip := range ips[1:] {
-		diff |= first ^ u32(ip)
+
+	bestMembers := 1
+	bestOnes := 0
+	var bestBase uint32
+	// ones = 32-log2(poolMaxHosts) is the widest announceable block. Tighter
+	// prefixes are scanned first so an equal member count resolves to the smaller,
+	// cheaper block, and an equal (members, ones) pair resolves to the lowest base
+	// rather than to whatever Go's map iteration happens to yield.
+	for ones := 32; ones >= 32-bitsOf(poolMaxHosts); ones-- {
+		mask := uint32(0xFFFFFFFF) << (32 - ones)
+		counts := make(map[uint32]int, len(ips))
+		for _, ip := range ips {
+			counts[u32(ip)&mask]++
+		}
+		var best uint32
+		n := 0
+		for base, c := range counts {
+			if c > n || (c == n && base < best) {
+				best, n = base, c
+			}
+		}
+		if n > bestMembers {
+			bestMembers, bestOnes, bestBase = n, ones, best
+		}
 	}
-	ones := 32
-	for ones > 0 && diff != 0 {
-		diff >>= 1
-		ones--
-	}
-	if ones < 20 {
+	if bestOnes == 0 {
 		return nil
 	}
-	mask := net.CIDRMask(ones, 32)
-	base := net.IPv4(byte(first>>24), byte(first>>16), byte(first>>8), byte(first)).Mask(mask)
-	return &net.IPNet{IP: base, Mask: mask}
+	mask := net.CIDRMask(bestOnes, 32)
+	return &net.IPNet{
+		IP:   net.IPv4(byte(bestBase>>24), byte(bestBase>>16), byte(bestBase>>8), byte(bestBase)).Mask(mask),
+		Mask: mask,
+	}
+}
+
+// bitsOf returns the number of bits needed to count n hosts, so a 64-host block
+// is a /26.
+func bitsOf(n int) int {
+	bits := 0
+	for n > 1 {
+		n >>= 1
+		bits++
+	}
+	return bits
 }
 
 func u32(ip net.IP) uint32 {

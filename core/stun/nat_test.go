@@ -338,6 +338,50 @@ func TestCoveringPoolIPStableSymmetric(t *testing.T) {
 	}
 }
 
+// Today's China Mobile 223.104 sample: the server direction egresses from
+// .77.183 while three other destinations came from .68.17x/18x. A common prefix
+// over everything gives 223.104.64.0/20 -- 4096 hosts, impossible to walk -- but
+// the block that actually holds the majority is the /29 around .68.176-183. The
+// outlier is not lost: it is published as a sampled candidate and sprayed at full
+// window regardless.
+func TestCoveringPoolPrefersClusterOverOutlier(t *testing.T) {
+	d := &Detection{
+		MappedAddr: &net.UDPAddr{IP: net.ParseIP("223.104.77.183"), Port: 39189},
+		ObservedIPs: []net.IP{
+			net.ParseIP("223.104.68.177"),
+			net.ParseIP("223.104.68.179"),
+			net.ParseIP("223.104.68.183"),
+		},
+	}
+	pool := d.CoveringPool()
+	if pool == nil {
+		t.Fatal("three addresses sharing a /29 must produce an announcement")
+	}
+	if ones, _ := pool.Mask.Size(); ones != 29 {
+		t.Fatalf("want the 8-host /29 the samples actually cluster in, got /%d (%s)", ones, pool)
+	}
+	for _, ip := range []string{"223.104.68.177", "223.104.68.183"} {
+		if !pool.Contains(net.ParseIP(ip)) {
+			t.Fatalf("pool %s must contain the sampled %s", pool, ip)
+		}
+	}
+	if pool.Contains(net.ParseIP("223.104.77.183")) {
+		t.Fatalf("announcement widened back over the outlier: %s", pool)
+	}
+}
+
+// Samples that never share a sprayable block must announce nothing: guessing a
+// range wider than 64 hosts costs more round time than it buys coverage.
+func TestCoveringPoolSilentWhenSamplesAreScattered(t *testing.T) {
+	d := &Detection{
+		MappedAddr:  &net.UDPAddr{IP: net.ParseIP("223.104.77.212"), Port: 4184},
+		ObservedIPs: []net.IP{net.ParseIP("223.104.10.9"), net.ParseIP("223.104.200.9")},
+	}
+	if pool := d.CoveringPool(); pool != nil {
+		t.Fatalf("no two samples share a /26 block, want nil, got %s", pool)
+	}
+}
+
 func findFreePortBlock(t *testing.T, start, count int) int {
 	t.Helper()
 	for base := start; base < 32000-count; base += count {

@@ -517,20 +517,24 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 				if n <= 0 {
 					n = defaultSymmetricSpray
 				}
-				// Weighted anti-dilution spray. The announced pool can hold many
-				// addresses STUN never observed (a /28 has 16, only 2-3 sampled).
-				// Equal-window spray spends ~90% of the budget on cold IPs -- the
-				// 51s convergence we measured live. So the egress IPs STUN did
-				// observe get the full window (interleaved, fast common case), while
-				// cold pool IPs keep max(half-window, coldSprayFloor) ports each --
-				// enough to still collide with the peer's planted mappings so the
-				// rare UNSAMPLED-egress rescue (Unicom .102) does not regress. This
-				// is the formula the sibling build validated live (10/10, 2-4s).
+				// Bounded, weighted spray.
 				//
-				// Only hotIPsPerRound of the observed addresses are sprayed per round
-				// and the window rotates, because "observed" can now mean dozens of
-				// addresses; spraying all of them at full strength makes a round
-				// outlive the connect window and covers nothing.
+				// Spraying the full window at every address the peer announces
+				// multiplies with the announcement size, and a peer can announce
+				// dozens of them: multi-STUN observation expanded to every A record,
+				// plus a CIDR egress pool. Measured live: 36 x 1024 (observed) +
+				// 64 x 512 (pool) = 36864 targets, about 25s at the 1500pps ceiling,
+				// so the first round outlived the connect window and nothing ever
+				// linked -- the same strategy that measured 10/10 in 1-4s.
+				//
+				// Both legs are therefore bounded per round and rotate:
+				// hotIPsPerRound observed addresses at the full window (they are
+				// real, they lead), and hotIPsPerRound pool addresses at
+				// coldSprayFloor ports each -- enough to keep the rare
+				// UNSAMPLED-egress rescue (Unicom .102) alive while a round stays
+				// ~4 x 1024 + 4 x 128 targets. SprayIPs is asked for the per-round
+				// budget so its window walks the announced block instead of
+				// re-spraying the same slice forever.
 				candidates := peer.CandidateIPs()
 				observed := hotWindow(candidates, round)
 				isObserved := make(map[string]bool, len(candidates))
@@ -538,9 +542,13 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 					isObserved[ip.String()] = true
 				}
 				var coldIPs []net.IP
-				for _, ip := range peer.SprayIPs(cfg.SprayIPMax, round) {
-					if !isObserved[ip.String()] {
-						coldIPs = append(coldIPs, ip)
+				for _, ip := range peer.SprayIPs(hotIPsPerRound, round) {
+					if isObserved[ip.String()] {
+						continue
+					}
+					coldIPs = append(coldIPs, ip)
+					if len(coldIPs) == hotIPsPerRound {
+						break
 					}
 				}
 				hotPorts := distinctPorts(n)
@@ -552,14 +560,7 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 					}
 				}
 				if len(coldIPs) > 0 {
-					coldN := len(hotPorts) / 2
-					if coldN < coldSprayFloor {
-						coldN = coldSprayFloor
-					}
-					if coldN > len(hotPorts) {
-						coldN = len(hotPorts)
-					}
-					coldPorts := distinctPorts(coldN)
+					coldPorts := distinctPorts(coldSprayFloor)
 					for _, sp := range coldPorts {
 						for _, ip := range coldIPs {
 							addr := &net.UDPAddr{IP: ip, Port: sp}
