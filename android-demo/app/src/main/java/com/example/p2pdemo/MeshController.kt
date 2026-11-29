@@ -68,7 +68,6 @@ class MeshController(context: Context) {
     private val deviceId: String by lazy { Prefs.deviceId(appContext) }
 
     private var echoServer: TcpEchoServer? = null
-    private var networkReconnectJob: Job? = null
 
 
     private val networkMonitor = NetworkMonitor(appContext) { prev, next ->

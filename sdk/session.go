@@ -103,11 +103,6 @@ type Session struct {
 	// failed read fires OnClose, and without this a flaky link would start a
 	// reconnect goroutine per attempt.
 	reconnecting atomic.Bool
-	// controlDead marks a session whose signaling reconnect cycle gave up: the
-	// punched links may still carry traffic, but room membership stopped being
-	// updated. The app has no way to see that through events that do not also mean
-	// "tear the tunnel down", so it asks.
-	controlDead atomic.Bool
 }
 
 type remote struct {
@@ -822,19 +817,10 @@ func (s *Session) reconnectSignaling(room string) {
 		for _, idStr := range peers {
 			s.sendCandidateTo(idStr)
 		}
-		s.controlDead.Store(false)
 		s.emit(EventStateChanged, "", []byte(StateConnected))
 		return
 	}
-	s.controlDead.Store(true)
 	s.emit(EventError, "", []byte("signaling: reconnect failed; room membership is no longer being updated"))
-}
-
-// SignalingAlive reports whether this session is still being kept up to date by the
-// room. False only after a reconnect cycle gave up: the control channel is back up
-// again as soon as one dial succeeds, and a session that never had trouble is alive.
-func (s *Session) SignalingAlive() bool {
-	return !s.controlDead.Load()
 }
 
 // sendCandidateTo delivers our candidate to one peer without the join event that
