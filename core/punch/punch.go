@@ -591,6 +591,28 @@ func probeDeferred(ep Endpoint, round int) bool {
 		(ep.Socket+round)%plantStaggerDiv != 0
 }
 
+// escalateStage reports how far the plan must be hardened for a peer that is still
+// not linked after this long.
+//
+// Stage 1 reclassifies the *peer*, which switches on the spray -- the leg that
+// actually collides with its planted mappings -- while still sending from socket 0.
+// Stage 2 additionally reclassifies ourselves, which fans the whole plant pool and
+// therefore asks the NAT for one new mapping per socket. That fan is the part
+// measuredly able to exhaust a home router's session table and a cellular port
+// quota, so it waits until the cheap half has had its chance: escalating straight to
+// both, two seconds into a room where the two ends simply started a few seconds
+// apart, was spending the expensive budget before the cheap one had run.
+func escalateStage(elapsed, window time.Duration) int {
+	switch {
+	case elapsed <= window:
+		return 0
+	case elapsed <= 3*window:
+		return 1
+	default:
+		return 2
+	}
+}
+
 // probeLoop probes all targets for one peer until connected or the peer's
 // generation is replaced/removed.
 func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
@@ -651,7 +673,11 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 	// escalateAfter, re-plan the peer as hard (plant+spray). This is additive:
 	// a genuinely-cone peer would already be connected by now, so escalating it
 	// costs only a little extra traffic and recovers the misdetected case.
-	escalated := false
+	// stage is how far the plan has been hardened; see escalateStage. A soft
+	// (cone-classified) plan that has not connected within escalateAfter re-plans
+	// the peer as hard, and if that still has not worked by three times the window
+	// it re-plans ourselves too.
+	stage := 0
 	escalateAfter := time.Duration(p.escalateMs()) * time.Millisecond
 	// planInfo is the peer info the plan is built from; escalation switches it
 	// from the (possibly misclassified) reported type to hard so every later
@@ -706,10 +732,12 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				return
 			}
 		}
-		if !spraying && !escalated && time.Since(start) > escalateAfter {
-			escalated = true
+		if s := escalateStage(time.Since(start), escalateAfter); s > stage {
+			stage = s
 			planInfo.Type = stun.NatSymmetric
-			planMy.Type = stun.NatSymmetric
+			if stage >= 2 {
+				planMy.Type = stun.NatSymmetric
+			}
 			nt := planTargets(planMy, planInfo, cfg, round)
 			replanned := punchEps[:0]
 			for i := range nt {
@@ -720,7 +748,11 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 			}
 			punchEps = replanned
 			maxTier = maxPlannedTier(punchEps)
-			p.logf("peer %s: cone-classified peer not connected after %s, escalating to hard plant+spray", id.String()[:8], escalateAfter)
+			if stage == 1 {
+				p.logf("peer %s: not connected after %s, escalating the peer to hard spray (plant pool held back)", id.String()[:8], escalateAfter)
+			} else {
+				p.logf("peer %s: still not connected after %s, also treating ourselves as hard and fanning the plant pool", id.String()[:8], 3*escalateAfter)
+			}
 		}
 		wait := interval
 		if spraying && round > 0 {
