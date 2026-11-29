@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.31 (2026-12-03)
+从 wip 开发线（2026-11-30 会话生命周期分支）单独恢复「一台设备一个成员」的成员一致性修复；该线其余探测/打洞策略改动不随本次恢复进入基线。
+房间成员一致性的四条不变式 + 一个可重复跑的端到端检查。设计取向参照 `D:\SRC\rust\EasyTier`（子代理逐文件读过的结论：身份分两层、服务端按 identity upsert + epoch 淘汰、VIP 记在成员上不记在连接上）。
+
+- **不变式 1「一台设备在房间里最多一个成员」**：`MsgHello` 新增 `device_id`。它是**设备级**身份（app 首启生成 UUID 存 Prefs；CLI 用 `--device-id`），与每次连接随机的 `peer_id` 分层——这正是 EasyTier 的 `machine_id` / `peer_id` 分工。服务端 `Hub.takeOver` 在 join 时按 device 找已有成员，**继承它的虚拟 IP、把旧连接关掉、并且不打 `left` 日志**（槽位是交接不是腾空）；旧连接的 handler 用 `member.replaced`（atomic）跳过 leave 路径，否则会误删新成员。token 校验与 join 一致——device id 不是凭据，否则任何人可顶掉别人。为什么必须这样：切网时旧 TCP 没有 FIN 传到服务器，靠 75s idle 回收期间房间里有两台同设备成员、两个 IP，客户端之间视图就此分叉（现场实测 `16:56:10 joined 10.9.0.2` 一直没有 left，`17:04:21` 同 IP 又拿到 `.3`）。
+- **不变式 2「离开必须让 VIP 立刻可用」**：`signaling.Client.Leave()` 发协议里早已存在、服务端也早已处理、**但客户端从没发过**的 `MsgLeave`；SDK 在 `Disconnect` 关 TCP 之前调用它。App 侧把告别提前到"物理网络变化回调立刻断开"，只把 `doConnect` 延后 2s 稳定窗口——原来先等 2s 再断，那时旧路径已经没了。
+- **不变式 3「会话对象唯一」**：`MeshController.createSession` 里强制先断开已存在的会话（原来只在 `activeConfig != cfg` 时断，任何让 `session` 变 null 而对象仍活着的路径都会漏掉一条永久心跳的会话）。
+- **不变式 4「所有客户端视图来自同一份服务端快照」**：服务端处理 `MsgPing` 时单播回一份 `MsgMembers`，于是丢掉的 join/leave 广播会在下一个心跳被全量覆盖纠正；同时心跳 25s→10s、`idleTimeout` 75s→30s（EasyTier 是 3.5s/15s，这里取保守折中以免给共享服务器加太多流量）。
+- **`scripts/room-consistency.sh`**：端到端一致性检查，四步——全部入房 / 同设备第二条连接顶替 / 强杀重连 / 优雅离开释放延迟。它把「服务端 joined-resumed-left 重放」当作权威账本，与每个客户端自己事件流推出的房间视图逐一对比。`--self` 用本工作树构建的服务器（127.0.0.1:18080）跑，因此验证的是**代码**而不是云上部署的旧二进制；默认用云服务器 + adb 真机。写这个脚本的原因很直白：这类 bug 只有在"服务器账本 + 至少两个客户端视图"三处同时观察时才看得见，单进程单测看不见。
+- 测试：`TestSameDeviceReplacesItsPreviousConnection`（同 device 顶替、IP 不变、peer id 必须换新、旧连接被关闭、第三方视角只有一个成员）、`TestOtherDeviceDoesNotTakeOver`（不同 device 绝不能互相顶替）、`TestPingReturnsTheMemberSnapshot`（丢事件后靠心跳收敛）。真机自托管四步全过。
+
 ## v0.30 (2026-11-29)
 - **修掉 v0.29「共享时隙预算」留下的实现错误**：`sendTurn` 原本**每个探测包等一次定时器**，而仿真里 `PunchPPS` 是刻意设成 1000000（不限速）的，槽位只有 1µs，Go 的定时器粒度在 Windows 上约 1ms——每包白睡一毫秒。实测同一组用例 59.44s 对基线 0.79s（慢 75 倍），并把三条按轮数收敛、按墙上时间超时的 `TestNat34*` 打成**假失败**（我一开始还把"看起来过了"信以为真，因为 `go test | tail` 吞掉了返回码）。现在债务累积在 `nextSlot`，只在欠账超过 `minPaceSleep`（2ms）时睡一次：上限依旧成立（1500pps 仍受限），没人要的高速路径不再逐包阻塞。回归 `TestSendTurnDoesNotSleepForSubGranularitySlots`（1e6 pps 下 20000 次预约 <50ms，旧实现约 20s）。对照方法记下来：把改动前的提交单独开 worktree 跑同一选择集——`17ef471` 13/13 过 128.5s，修完后本树 13/13 过 129.6s，时间曲线一致才算数。
 - **删掉「中间节点借道」，可达性只有一种定义**。此前两套平面的语义不一致且没人能一眼说清：IP 网卡平面（WireGuard）只给已直连 peer 装 `/32`，从不转发；而消息 API 平面（`SendToIP`/`Broadcast`）保留着泛洪 + TTL + 反向路由学习，会把别人的帧继续往外发。后果是现场会出现"A 的消息到得了 B、`ping 10.9.0.x` 却不通过"这种无法解释的中间态，而且它给打洞失败留了一条没人测试过的隐蔽兜底路径，反而掩盖真正需要修的穿透问题。现在 `core/mesh` 只做**虚拟地址 → 直达链路**的映射：`SendTo` 无直达链路即返回新的 `mesh.ErrNoDirectPath`（不再退化为全网泛洪），`Handle` 只投递给本机或本地子网广播/组播，**第三方目的的帧直接丢弃**；`Broadcast` 仍是本地向自己的每条直达链路扇出（这不构成借道），收到的广播只本地投递不再重发。删掉的是 `routes` 路由表、`learnRoute`、`known` 成员表（`AddKnownIP`/`RemoveKnownIP`）与 `forward`/`othersExcept` 的泛洪分支；`TTL` 字段保留在 42 字节帧头里（线上兼容），但不再有人据此转发。回归 `TestUnicastUsesOnlyItsDirectLink`、`TestUnicastWithoutDirectLinkFails`、`TestFrameForThirdPartyIsNotForwarded`（目的地特意选成"有直达链路的第三方"，正是旧代码会替 A 转给 B 的那个分支）、`TestBroadcastFansOutOnceAndStops`：**四条里三条在旧实现下必挂**（把 `mesh.go` 换回提交前版本实测 3 FAIL）。`core/netstack` 与 `Config.LegacyMesh` 未动——`LegacyMesh` 唯一的闸门仍在 `AttachTUN`，只是它现在也拿不到多跳了。

@@ -33,9 +33,13 @@ type Server struct {
 	once          sync.Once
 }
 
-// idleTimeout is how long a member may stay silent before the server reaps
-// its connection (frees its virtual address). Clients heartbeat every 25s.
-const idleTimeout = 75 * time.Second
+// idleTimeout is how long a member may stay silent before the server reaps its
+// connection (frees its virtual address). Clients heartbeat every 10s, so this is
+// three missed beats plus margin. It is now only a backstop: a device that comes
+// back takes its slot over immediately, and the reap exists for the case where it
+// never returns at all. EasyTier runs 3.5s/15s; 10s/30s keeps the same order of
+// magnitude without quadrupling signalling traffic on the shared box.
+const idleTimeout = 30 * time.Second
 
 // Options configures the server.
 type Options struct {
@@ -233,18 +237,36 @@ func (s *Server) handleConn(conn net.Conn) {
 	roomID := hello.Room
 	token := hello.Token
 
-	mem := &member{id: id, conn: conn}
+	mem := &member{id: id, conn: conn, deviceID: hello.DeviceID}
 
-	vip, created, err := s.hub.join(roomID, token, mem, s.network)
-	if err != nil {
-		s.fail(conn, err.Error())
-		s.logf("member rejected room %q from %s: %v", roomID, conn.RemoteAddr(), err)
-		return
+	// One device is one member. A second connection carrying the same device id
+	// takes the slot back -- and with it the virtual address -- instead of adding
+	// an entry next to a previous connection that a network switch left half-open
+	// with no FIN to deliver. That residue is what made two clients show different
+	// room lists.
+	var vip string
+	created := false
+	replaced := false
+	if v, ok := s.hub.takeOver(roomID, hello.DeviceID, token, mem); ok {
+		vip, replaced = v, true
+	}
+	if !replaced {
+		var err error
+		vip, created, err = s.hub.join(roomID, token, mem, s.network)
+		if err != nil {
+			s.fail(conn, err.Error())
+			s.logf("member rejected room %q from %s: %v", roomID, conn.RemoteAddr(), err)
+			return
+		}
 	}
 	if created {
 		s.logf("room %q created (token %s)", roomID, tokenState(token))
 	}
-	s.logf("member joined room %q: peer=%s vip=%s remote=%s", roomID, id.String(), vip, conn.RemoteAddr())
+	if replaced {
+		s.logf("member resumed room %q: peer=%s vip=%s device=%s remote=%s (previous connection replaced)", roomID, id.String(), vip, hello.DeviceID, conn.RemoteAddr())
+	} else {
+		s.logf("member joined room %q: peer=%s vip=%s remote=%s", roomID, id.String(), vip, conn.RemoteAddr())
+	}
 
 	// All writes to a member's conn go through member.mu to avoid concurrent
 	// frame interleaving with broadcast/forward goroutines.
@@ -290,7 +312,14 @@ func (s *Server) handleConn(conn net.Conn) {
 			msg.PeerID = id.String()
 			s.hub.sendTo(roomID, tid, msg)
 		case protocol.MsgPing:
-			// heartbeat: keep-alive, nothing to do
+			// Heartbeat -- and the authoritative snapshot. Answering every ping
+			// with the current member list is what makes client views converge:
+			// a join/leave broadcast lost while a connection was flaky used to
+			// leave that client showing a peer that had already gone, and no
+			// later event would correct it.
+			mem.mu.Lock()
+			_ = WriteMsg(conn, protocol.Message{Type: protocol.MsgMembers, Members: s.hub.membersInfo(roomID)})
+			mem.mu.Unlock()
 		case protocol.MsgLeave:
 			goto done
 		default:
@@ -298,10 +327,15 @@ func (s *Server) handleConn(conn net.Conn) {
 		}
 	}
 done:
-	s.logf("member left room %q: peer=%s vip=%s remote=%s", roomID, id.String(), mem.vip, conn.RemoteAddr())
-	s.hub.freeOnLeave(roomID, id)
-	s.hub.leave(roomID, id)
-	s.hub.broadcast(roomID, id, protocol.Message{Type: protocol.MsgMembers, Members: s.hub.membersInfo(roomID)})
+	// A replaced connection is not a departure. Its peer id and virtual address
+	// belong to the newcomer now, so running the leave path here would evict a
+	// live member and free an address that is in use.
+	if !mem.replaced.Load() {
+		s.logf("member left room %q: peer=%s vip=%s remote=%s", roomID, id.String(), mem.vip, conn.RemoteAddr())
+		s.hub.freeOnLeave(roomID, id)
+		s.hub.leave(roomID, id)
+		s.hub.broadcast(roomID, id, protocol.Message{Type: protocol.MsgMembers, Members: s.hub.membersInfo(roomID)})
+	}
 }
 
 func remoteIP(conn net.Conn) string {

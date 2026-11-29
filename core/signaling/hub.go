@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"p2p/core/protocol"
 )
@@ -14,7 +15,14 @@ type member struct {
 	id   protocol.PeerID
 	conn net.Conn
 	vip  string
-	mu   sync.Mutex // serialises writes to conn
+	// deviceID names the device this connection came from, empty when the client
+	// did not say. It is what keeps one phone to one member across reconnects.
+	deviceID string
+	mu       sync.Mutex // serialises writes to conn
+	// replaced marks a connection that lost its slot to a newer connection of the
+	// same device. Its handler must then skip the leave path: the virtual address
+	// now belongs to the newcomer, and freeing it would evict a live member.
+	replaced atomic.Bool
 }
 
 // Room tracks members sharing a coordination context.
@@ -83,6 +91,78 @@ func (h *Hub) join(roomID, token string, m *member, network *net.IPNet) (vip str
 	r.members[m.id.String()] = m
 	r.mu.Unlock()
 	return vip, created, nil
+}
+
+// takeOver hands an existing device's slot -- virtual address included -- to a new
+// connection and closes the old one.
+//
+// Keyed by device rather than by connection, and applied even when the old
+// connection is still nominally open: after a network switch the stale TCP
+// produces no FIN, so waiting for it to disappear means waiting for the idle reap,
+// during which the room holds two members and two addresses for one phone and the
+// clients disagree about who is present. The newcomer inherits the address, so a
+// reconnect does not drift to a third one either.
+//
+// The room token is enforced exactly as join does: a device id is not a
+// credential, so without this check anyone who learned one could displace a live
+// peer.
+func (h *Hub) takeOver(roomID, deviceID, token string, m *member) (string, bool) {
+	if deviceID == "" {
+		return "", false
+	}
+	h.mu.Lock()
+	r, ok := h.rooms[roomID]
+	h.mu.Unlock()
+	if !ok || r.token != "" && r.token != token {
+		return "", false
+	}
+	var (
+		old   *member
+		vip   string
+		found bool
+	)
+	r.mu.Lock()
+	for _, cand := range r.members {
+		if cand.deviceID != deviceID || cand.conn == m.conn {
+			continue
+		}
+		// Deterministic when more than one entry survived an earlier bug: the
+		// lowest address is the one that has been in use longest.
+		if !found || vipLess(cand.vip, vip) {
+			old, vip, found = cand, cand.vip, true
+		}
+	}
+	if !found {
+		r.mu.Unlock()
+		return "", false
+	}
+	m.vip = vip
+	old.replaced.Store(true)
+	delete(r.members, old.id.String())
+	r.members[m.id.String()] = m
+	r.mu.Unlock()
+
+	// Closed outside the lock: the old handler wakes, finds its slot already taken
+	// over, and must not run the leave path.
+	old.conn.Close()
+	return vip, true
+}
+
+// vipLess orders IPv4 dotted strings numerically, which plain string comparison
+// gets wrong at the third octet boundary (10.9.0.10 < 10.9.0.9 as text).
+func vipLess(a, b string) bool {
+	var na, nb [4]int
+	naN, _ := fmt.Sscanf(a, "%d.%d.%d.%d", &na[0], &na[1], &na[2], &na[3])
+	nbN, _ := fmt.Sscanf(b, "%d.%d.%d.%d", &nb[0], &nb[1], &nb[2], &nb[3])
+	if naN != 4 || nbN != 4 {
+		return a < b
+	}
+	for i := range na {
+		if na[i] != nb[i] {
+			return na[i] < nb[i]
+		}
+	}
+	return false
 }
 
 // assignIP returns the next free host address in the subnet.

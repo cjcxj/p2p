@@ -11,6 +11,13 @@ type Config struct {
 	STUNAddr string
 	// Token is an optional room secret required to join the room.
 	Token string
+	// DeviceID identifies this device to the server across processes and network
+	// changes. The server keeps one device to one member and one virtual address,
+	// so a reconnect takes its previous slot instead of leaving a half-open
+	// connection behind as a phantom. Callers should generate it once and persist
+	// it (a random UUID stored in app preferences is enough). Empty means the
+	// device is anonymous and every connection becomes a separate member.
+	DeviceID string
 
 	// AuthUser is an optional username for per-user server authentication.
 	AuthUser string

@@ -121,6 +121,13 @@ type Message struct {
 	PeerID    string `json:"peer_id,omitempty"`
 	VirtualIP string `json:"virtual_ip,omitempty"`
 	Network   string `json:"network,omitempty"`
+	// DeviceID is sent in MsgHello and names the *device*, not the process: the
+	// same phone on Wi-Fi and on cellular, or an app restarted after a crash, all
+	// present the same value. The server uses it to enforce "one device, one
+	// member" -- a second connection from the same device takes over the slot and
+	// its virtual address, instead of leaving a phantom next to a connection whose
+	// FIN never arrived because the network disappeared. PeerID stays per-connection.
+	DeviceID string `json:"device_id,omitempty"`
 	// STUNServers is pushed by the server in MsgWelcome so one deployment can
 	// configure the observation points once instead of every client repeating them
 	// -- the multi-STUN sampling an egress-pool announcement depends on.

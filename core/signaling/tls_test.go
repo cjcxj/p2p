@@ -24,7 +24,7 @@ func TestSignalingTLS(t *testing.T) {
 
 	client, err := DialTLS(srv.Addr().String(), "room", "tok", nil, &tls.Config{
 		InsecureSkipVerify: true,
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("DialTLS: %v", err)
 	}

@@ -595,6 +595,12 @@ func (s *Session) Disconnect() {
 		s.extraConns = nil
 		s.mu.Unlock()
 		if sig != nil {
+			// Say goodbye first. If the network is already gone the FIN never
+			// arrives either, but on a graceful leave this releases the virtual
+			// address and updates the room immediately instead of after the idle
+			// reap, which is the difference between a clean handover and a
+			// phantom member everyone else keeps showing for a minute.
+			sig.Leave()
 			sig.Close()
 		}
 		// Stop the tunnel before the socket: its device would otherwise try to
@@ -658,9 +664,9 @@ func (s *Session) run(room string) {
 			ServerName:         s.cfg.TLSServerName,
 			InsecureSkipVerify: s.cfg.TLSInsecureSkipVerify,
 		}
-		sig, err = signaling.DialTLS(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, tlsCfg)
+		sig, err = signaling.DialTLS(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, tlsCfg, s.cfg.DeviceID)
 	} else {
-		sig, err = signaling.Dial(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth)
+		sig, err = signaling.Dial(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, s.cfg.DeviceID)
 	}
 	if err != nil {
 		s.emit(EventError, "", []byte(err.Error()))

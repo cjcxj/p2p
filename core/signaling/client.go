@@ -39,32 +39,37 @@ type Client struct {
 
 // Dial connects to a signaling server over plain TCP and performs the hello
 // (and, when auth is provided, the mutual authentication) handshake.
-func Dial(addr, room, token string, a *Auth) (*Client, error) {
+// Dial connects to a signaling server and performs the handshake. deviceID names
+// this device and is stable across processes and network changes: it is what lets
+// the server keep one device to one member instead of accumulating a phantom per
+// reconnect. Empty means the client has no device identity.
+func Dial(addr, room, token string, a *Auth, deviceID string) (*Client, error) {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return handshake(conn, room, token, a)
+	return handshake(conn, room, token, a, deviceID)
 }
 
 // DialTLS connects to a signaling server over TLS and performs the same
 // handshake. The caller supplies the client TLS configuration (ServerName,
 // root CAs, InsecureSkipVerify, etc.).
-func DialTLS(addr, room, token string, a *Auth, cfg *tls.Config) (*Client, error) {
+func DialTLS(addr, room, token string, a *Auth, cfg *tls.Config, deviceID string) (*Client, error) {
 	conn, err := tls.Dial("tcp", addr, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return handshake(conn, room, token, a)
+	return handshake(conn, room, token, a, deviceID)
 }
 
-func handshake(conn net.Conn, room, token string, a *Auth) (*Client, error) {
+func handshake(conn net.Conn, room, token string, a *Auth, deviceID string) (*Client, error) {
 	c := &Client{conn: conn}
 
 	hello := protocol.Message{
-		Type:  protocol.MsgHello,
-		Room:  room,
-		Token: token,
+		Type:     protocol.MsgHello,
+		Room:     room,
+		Token:    token,
+		DeviceID: deviceID,
 	}
 	clientNonce := ""
 	didAuth := false
@@ -190,8 +195,10 @@ func (c *Client) Send(m protocol.Message) error {
 
 // Run starts the read loop; blocks until the connection closes.
 func (c *Client) Run() {
-	// periodic heartbeat so the server can reap us if the TCP half-opens
-	heartbeat := time.NewTicker(25 * time.Second)
+	// periodic heartbeat: lets the server reap us if the TCP half-opens, and each
+	// beat brings back the authoritative member list so a missed broadcast cannot
+	// leave this client showing a peer that has been gone for a while.
+	heartbeat := time.NewTicker(10 * time.Second)
 	defer heartbeat.Stop()
 	done := make(chan struct{})
 	defer close(done)
@@ -229,6 +236,21 @@ func (c *Client) Run() {
 }
 
 // Close terminates the connection.
+// Leave announces the departure to the server so it can free our virtual address
+// and tell the room immediately. A TCP close on a network that is already gone
+// carries no FIN, and without this the server would keep us as a member until the
+// idle reap -- tens of seconds of a phantom node for everyone else. Best effort:
+// a failure here is exactly the case the reap exists for.
+func (c *Client) Leave() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	_ = c.Send(protocol.Message{Type: protocol.MsgLeave})
+}
+
 func (c *Client) Close() {
 	c.mu.Lock()
 	if c.closed {
