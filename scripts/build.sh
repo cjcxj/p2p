@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the unified P2P CLI (plus p2p-server/p2p-client compatibility
-# copies) for Linux and Windows, and the Android AAR.
+# copies) for Linux and Windows, the Windows desktop GUI (p2p-gui.exe), and
+# the Android AAR.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,9 +9,10 @@ OUT="$ROOT/bin"
 AAR="$ROOT/android"
 mkdir -p "$OUT" "$AAR"
 
-build() { # name pkg goos goarch ext
+build() { # name pkg goos goarch ext [extra_ldflags]
   echo "==> building $1 ($3/$4)"
-  GOOS=$3 GOARCH=$4 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$OUT/$1$5" "./cmd/$2"
+  local ldflags="-s -w ${6:-}"
+  GOOS=$3 GOARCH=$4 CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$OUT/$1$5" "./cmd/$2"
 }
 
 # One unified binary per platform; legacy names are copies of the same
@@ -22,6 +24,7 @@ cp "$OUT/p2p-linux" "$OUT/p2p-client-linux"
 build p2p p2p windows amd64 ".exe"
 cp "$OUT/p2p.exe" "$OUT/p2p-server.exe"
 cp "$OUT/p2p.exe" "$OUT/p2p-client.exe"
+build p2p-gui p2p-gui windows amd64 ".exe" "-H windowsgui"
 
 if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   echo "==> building Android AAR"

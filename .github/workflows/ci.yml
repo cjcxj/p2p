@@ -7,8 +7,24 @@ name: ci
 
 on:
   push:
-    branches: [master, android-client]
+    branches: [master]
+    paths:
+      - 'core/**'
+      - 'sdk/**'
+      - 'wgengine/**'
+      - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/ci.yml'
   pull_request:
+    paths:
+      - 'core/**'
+      - 'sdk/**'
+      - 'wgengine/**'
+      - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/ci.yml'
 
 jobs:
   test:
@@ -23,7 +39,9 @@ jobs:
           cache: true
 
       - name: vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./cmd/p2p-gui
 
       # The simulated-network suites are the long pole: they measure collision
       # probability, so each trial runs a real punching loop, and the race
@@ -31,13 +49,14 @@ jobs:
       - name: test (race detector)
         run: go test -race -timeout 40m ./...
 
-      - name: cross-compile server/client for linux and windows
+      - name: cross-compile server/client and Windows GUI
         env:
           CGO_ENABLED: "0"
         run: |
           GOOS=linux   GOARCH=amd64 go build -o /tmp/p2p-linux   ./cmd/p2p
           GOOS=linux   GOARCH=arm64 go build -o /tmp/p2p-arm64   ./cmd/p2p
           GOOS=windows GOARCH=amd64 go build -o /tmp/p2p-win.exe ./cmd/p2p
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui" -o /tmp/p2p-gui.exe ./cmd/p2p-gui
 
       - name: build the Go SDK for android/arm64 (no cgo needed for the pure-Go path)
         env:
@@ -45,51 +64,3 @@ jobs:
           GOOS: android
           GOARCH: arm64
         run: go build ./sdk
-
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.5"
-          cache: true
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: install Android NDK and build tools
-        run: |
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          SDKMGR=$(find "$SDK/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
-          yes | "$SDKMGR" --licenses >/dev/null || true
-          "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
-
-      - name: build p2p.aar with gomobile
-        run: |
-          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
-          export ANDROID_NDK_HOME="$NDK_DIR"
-          go install golang.org/x/mobile/cmd/gomobile
-          go install golang.org/x/mobile/cmd/gobind
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          gomobile init
-          mkdir -p android android-demo/app/libs
-          gomobile bind -target=android -androidapi 21 -o android/p2p.aar ./sdk
-          cp android/p2p.aar android-demo/app/libs/p2p.aar
-
-      - name: build Android APK (assembleDebug)
-        working-directory: android-demo
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: p2p-android-debug-apk
-          path: android-demo/app/build/outputs/apk/debug/*.apk

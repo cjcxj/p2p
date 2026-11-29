@@ -1,0 +1,1746 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>P2P 组网 · Windows 桌面控制台</title>
+<style>
+  :root {
+    --bg: #F3F6FA;
+    --surface: #FFFFFF;
+    --surface-2: #E9EFF6;
+    --text: #111827;
+    --muted: #526173;
+    --border: #DDE5EE;
+    --primary: #0B7A5C;
+    --primary-hover: #09664D;
+    --primary-soft: #D3F4E7;
+    --on-primary-soft: #053829;
+    --secondary: #1E5B94;
+    --secondary-soft: #D8E9FA;
+    --on-secondary-soft: #0E3255;
+    --success: #0D8A62;
+    --success-soft: #D9F7EB;
+    --on-success-soft: #06402D;
+    --warn: #D97706;
+    --warn-soft: #FEF3C7;
+    --on-warn-soft: #78350F;
+    --err: #DC2626;
+    --err-soft: #FEE2E2;
+    --on-err-soft: #7F1D1D;
+    --hero-a: #0F3D34;
+    --hero-b: #145349;
+    --term-bg: #10161D;
+    --term-text: #E2E8F0;
+    --shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
+    --mono: ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
+    --sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0B1016;
+    --surface: #131B24;
+    --surface-2: #1C2633;
+    --text: #E6EDF5;
+    --muted: #94A3B8;
+    --border: #23303E;
+    --primary: #3ED598;
+    --primary-hover: #52E0A7;
+    --primary-soft: #0F4031;
+    --on-primary-soft: #B5F7DA;
+    --secondary: #74B9FF;
+    --secondary-soft: #163859;
+    --on-secondary-soft: #CDE5FF;
+    --success: #34D399;
+    --success-soft: #0D382B;
+    --on-success-soft: #A7F3D0;
+    --warn: #FBBF24;
+    --warn-soft: #3F2B07;
+    --on-warn-soft: #FDE68A;
+    --err: #F87171;
+    --err-soft: #451616;
+    --on-err-soft: #FECACA;
+    --hero-a: #102A26;
+    --hero-b: #132232;
+    --term-bg: #090D12;
+    --term-text: #D8E2EE;
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: grid;
+    grid-template-columns: 232px 1fr;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 18px 14px;
+    gap: 16px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px;
+  }
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, var(--hero-a), var(--primary));
+    display: grid;
+    place-items: center;
+    color: #fff;
+    flex-shrink: 0;
+  }
+  .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand-sub { font-size: 11px; color: var(--muted); }
+
+  .nav {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .nav-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-weight: 600;
+    border-radius: 11px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-btn:hover { background: var(--surface-2); color: var(--text); }
+  .nav-btn.active {
+    background: var(--primary-soft);
+    color: var(--on-primary-soft);
+  }
+  .nav-badge {
+    margin-left: auto;
+    font-size: 11px;
+    font-family: var(--mono);
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  .nav-btn.active .nav-badge {
+    background: rgba(11, 122, 92, 0.16);
+    color: var(--on-primary-soft);
+  }
+
+  .sidebar-spacer { flex: 1; }
+
+  .env-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .env-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .env-label { color: var(--muted); }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .tag-ok { background: var(--success-soft); color: var(--on-success-soft); }
+  .tag-warn { background: var(--warn-soft); color: var(--on-warn-soft); }
+  .tag-err { background: var(--err-soft); color: var(--on-err-soft); }
+  .tag-info { background: var(--secondary-soft); color: var(--on-secondary-soft); }
+  .tag-muted { background: var(--surface-2); color: var(--muted); }
+
+  .sidebar-actions {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+  }
+
+  /* Main */
+  .main {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    gap: 12px;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .page-title { font-size: 17px; font-weight: 700; }
+  .room-chip {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 3px 9px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+
+  .content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 24px 28px;
+  }
+  .container {
+    max-width: 960px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* Banners & Cards */
+  .alert-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: 14px;
+    background: var(--warn-soft);
+    color: var(--on-warn-soft);
+    border: 1px solid rgba(217, 119, 6, 0.25);
+  }
+  .alert-bar.err {
+    background: var(--err-soft);
+    color: var(--on-err-soft);
+    border-color: rgba(220, 38, 38, 0.25);
+  }
+  .alert-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+  .hero {
+    border-radius: 20px;
+    padding: 22px 24px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    transition: background 0.25s;
+  }
+  .hero.online {
+    background: linear-gradient(135deg, var(--hero-a), var(--hero-b));
+    border-color: transparent;
+    color: #fff;
+  }
+  .hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .phase-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.14);
+    color: inherit;
+  }
+  .hero:not(.online) .phase-badge {
+    background: var(--surface-2);
+    color: var(--muted);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .dot.live {
+    background: #34D399;
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
+    animation: pulse 1.8s infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.65); }
+    70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+  }
+
+  .hero-ip {
+    font-size: 32px;
+    font-weight: 700;
+    font-family: var(--mono);
+    letter-spacing: -0.02em;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .hero-ip.idle { font-family: var(--sans); font-size: 24px; cursor: default; }
+  .hero-sub { font-size: 13px; color: var(--muted); }
+  .hero.online .hero-sub, .hero.online .hero-srv { color: #B7D6CE; }
+  .hero-srv { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+  }
+  .metric-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .metric-label { font-size: 12px; color: var(--muted); }
+  .metric-val { font-size: 17px; font-weight: 700; font-family: var(--mono); }
+  .metric-val.ok { color: var(--success); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .card-title { font-size: 15px; font-weight: 700; }
+  .hint { font-size: 12.5px; color: var(--muted); }
+
+  .info-list { display: flex; flex-direction: column; gap: 8px; }
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .info-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .info-k { color: var(--muted); }
+  .info-v { font-family: var(--mono); font-size: 13px; text-align: right; word-break: break-all; }
+
+  /* Buttons & Inputs */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 38px;
+    padding: 0 16px;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    font: inherit;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+  }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  [data-theme="dark"] .btn-primary { color: #04291C; }
+  .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+  .btn-hero { background: rgba(255, 255, 255, 0.16); color: #fff; border-color: rgba(255, 255, 255, 0.2); }
+  .btn-hero:hover:not(:disabled) { background: rgba(255, 255, 255, 0.24); }
+  .btn-hero-outline { background: transparent; color: #fff; border-color: rgba(255, 255, 255, 0.35); }
+  .btn-hero-outline:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
+  .btn-secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+  .btn-secondary:hover:not(:disabled) { border-color: var(--muted); }
+  .btn-danger { background: var(--err-soft); color: var(--on-err-soft); }
+  .btn-sm { height: 31px; padding: 0 11px; font-size: 12.5px; border-radius: 9px; }
+
+  /* Switch */
+  .switch {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: 0.2s;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    height: 18px;
+    width: 18px;
+    left: 2px;
+    top: 2px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: 0.2s;
+  }
+  .switch input:checked + .slider {
+    background: var(--primary);
+    border-color: var(--primary);
+  }
+  .switch input:checked + .slider::before {
+    transform: translateX(20px);
+    background: #fff;
+  }
+
+  /* Forms */
+  .field-row { display: flex; flex-direction: column; gap: 5px; }
+  .field-label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+  .input {
+    width: 100%;
+    height: 38px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    outline: none;
+  }
+  .input:focus { border-color: var(--primary); }
+  .input.mono { font-family: var(--mono); font-size: 13px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+
+  /* Peers */
+  .peers-layout {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  .peer-list { display: flex; flex-direction: column; gap: 10px; }
+  .peer-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+  .peer-card:hover { border-color: var(--muted); }
+  .peer-card.selected { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+  .peer-bar { width: 4px; height: 44px; border-radius: 4px; background: var(--warn); flex-shrink: 0; }
+  .peer-bar.direct { background: var(--success); }
+  .peer-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+  .peer-ip { font-family: var(--mono); font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .peer-ep { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Tools & Chat */
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .chip {
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .chip.active { background: var(--primary-soft); border-color: var(--primary); color: var(--on-primary-soft); font-weight: 600; }
+
+  .chat-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px;
+    min-height: 190px;
+    max-height: 290px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .msg {
+    max-width: 78%;
+    padding: 8px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    word-break: break-word;
+  }
+  .msg.out {
+    align-self: flex-end;
+    background: var(--primary);
+    color: #fff;
+  }
+  [data-theme="dark"] .msg.out { color: #04291C; }
+  .msg.in {
+    align-self: flex-start;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .msg-meta { font-size: 11px; opacity: 0.78; font-family: var(--mono); margin-bottom: 2px; }
+
+  /* Logs terminal */
+  .terminal {
+    background: var(--term-bg);
+    color: var(--term-text);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    border-radius: 16px;
+    padding: 14px 16px;
+    height: calc(100vh - 205px);
+    min-height: 360px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .log-line { white-space: pre-wrap; word-break: break-all; }
+  .log-ts { color: #64748B; margin-right: 8px; }
+  .log-err { color: #FCA5A5; }
+  .log-warn { color: #FCD34D; }
+  .log-punch { color: #7DD3FC; }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.55);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 40;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: min(760px, 100%);
+    max-height: 90vh;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .modal-body {
+    padding: 18px 20px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .modal-foot {
+    padding: 14px 20px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 22px;
+    right: 24px;
+    background: #111827;
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    opacity: 0;
+    transform: translateY(10px);
+    pointer-events: none;
+    transition: opacity 0.18s, transform 0.18s;
+    z-index: 60;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  .mobile-nav {
+    display: none;
+    gap: 6px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    overflow-x: auto;
+  }
+  .hidden { display: none !important; }
+
+  @media (max-width: 880px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar { display: none; }
+    .mobile-nav { display: flex; }
+    #btn-mobile-settings { display: inline-flex !important; }
+    .metrics-grid { grid-template-columns: 1fr 1fr; }
+    .peers-layout { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <circle cx="6" cy="7" r="2.5"></circle>
+          <circle cx="18" cy="7" r="2.5"></circle>
+          <circle cx="12" cy="17" r="2.5"></circle>
+          <path d="M8.5 7h7M7.4 9.1l3.3 5.8M16.6 9.1l-3.3 5.8"></path>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">P2P 组网</div>
+        <div class="brand-sub">纯直连 WireGuard Mesh</div>
+      </div>
+    </div>
+
+    <nav class="nav" role="tablist">
+      <button class="nav-btn active" data-tab="overview">总览控制台</button>
+      <button class="nav-btn" data-tab="peers">节点拓扑 <span class="nav-badge" id="nav-peer-count">0</span></button>
+      <button class="nav-btn" data-tab="tools">工具与消息</button>
+      <button class="nav-btn" data-tab="logs">运行日志 <span class="nav-badge" id="nav-log-count">0</span></button>
+    </nav>
+
+    <div class="sidebar-spacer"></div>
+
+    <div class="env-box">
+      <div class="env-row">
+        <span class="env-label">权限模式</span>
+        <span class="tag tag-muted" id="env-admin">检测中</span>
+      </div>
+      <div class="env-row">
+        <span class="env-label">Wintun 驱动</span>
+        <span class="tag tag-muted" id="env-wintun">检测中</span>
+      </div>
+      <div class="env-row">
+        <span class="env-label">本地回声</span>
+        <span class="tag tag-muted" id="env-echo">:7000</span>
+      </div>
+    </div>
+
+    <div class="sidebar-actions">
+      <button class="btn btn-secondary btn-sm" id="btn-open-settings">连接设置</button>
+      <button class="btn btn-secondary btn-sm" id="btn-theme" title="切换深浅主题">主题</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="page-title" id="topbar-title">总览控制台</span>
+        <span class="room-chip hidden" id="topbar-room"></span>
+      </div>
+      <div class="topbar-right">
+        <button class="btn btn-secondary btn-sm hidden" id="btn-mobile-settings">设置</button>
+        <button class="btn btn-secondary btn-sm hidden" id="btn-refresh">刷新</button>
+        <button class="btn btn-secondary btn-sm" id="btn-quit">退出程序</button>
+      </div>
+    </header>
+
+    <div class="mobile-nav">
+      <button class="chip active" data-tab="overview">总览</button>
+      <button class="chip" data-tab="peers">节点</button>
+      <button class="chip" data-tab="tools">工具</button>
+      <button class="chip" data-tab="logs">日志</button>
+    </div>
+
+    <div class="content">
+      <div class="container">
+        <div class="alert-bar hidden" id="banner-win-ready">
+          <div id="banner-win-text"></div>
+          <div class="alert-actions">
+            <button class="btn btn-sm btn-secondary hidden" id="btn-get-wintun">一键下载 wintun.dll</button>
+            <button class="btn btn-sm btn-primary hidden" id="btn-elevate">以管理员身份重启</button>
+          </div>
+        </div>
+
+        <!-- TAB: OVERVIEW -->
+        <section id="tab-overview" class="tab-panel">
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="hero" id="hero-card">
+              <div class="hero-top">
+                <span class="phase-badge">
+                  <span class="dot" id="hero-dot"></span>
+                  <span id="hero-phase-text">未连接</span>
+                </span>
+                <span class="hero-srv" id="hero-server">未配置服务器</span>
+              </div>
+              <div>
+                <div class="hero-ip idle" id="hero-ip" title="点击复制虚拟 IP">请先配置房间</div>
+                <div class="hero-sub" id="hero-sub">支持导入 p2p:// 分享链接，直接发起双向 P2P 打洞</div>
+              </div>
+              <div class="alert-bar err hidden" id="hero-err"></div>
+              <div class="hero-actions" id="hero-actions"></div>
+            </div>
+
+            <div class="metrics-grid">
+              <div class="metric-card">
+                <span class="metric-label">直连节点</span>
+                <span class="metric-val" id="m-direct">0 / 0</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">本机 NAT 类型</span>
+                <span class="metric-val" id="m-nat">未检测</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">虚拟网卡接口</span>
+                <span class="metric-val" id="m-tun">未启用</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">防火墙放行</span>
+                <span class="metric-val" id="m-fw">待机</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div style="display:flex;flex-direction:column;gap:3px;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span class="card-title">WireGuard 虚拟网卡 (Wintun)</span>
+                    <span class="tag tag-ok hidden" id="tun-if-badge"></span>
+                  </div>
+                  <span class="hint" id="tun-desc">接入房间后自动建立虚拟网卡并配置子网防火墙规则</span>
+                </div>
+                <label class="switch" title="开启或关闭 WireGuard 虚拟网卡">
+                  <input type="checkbox" id="chk-tunnel" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="alert-bar err hidden" id="tun-err-box"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">会话与打洞策略</span>
+                <button class="btn btn-secondary btn-sm" id="btn-copy-p2p">复制 p2p:// 链接</button>
+              </div>
+              <div class="info-list">
+                <div class="info-row"><span class="info-k">本机节点 ID</span><span class="info-v" id="info-id">--</span></div>
+                <div class="info-row"><span class="info-k">信令传输</span><span class="info-v" id="info-tls">--</span></div>
+                <div class="info-row"><span class="info-k">对称穿透参数</span><span class="info-v" id="info-punch">--</span></div>
+                <div class="info-row"><span class="info-k">STUN 观测点</span><span class="info-v" id="info-stun">--</span></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: PEERS -->
+        <section id="tab-peers" class="tab-panel hidden">
+          <div class="peers-layout">
+            <div class="peer-list" id="peer-list"></div>
+            <div class="card" id="peer-detail-card">
+              <div class="card-head">
+                <span class="card-title">节点详情</span>
+                <span class="tag tag-muted" id="pd-badge">未选择</span>
+              </div>
+              <div class="hint" id="pd-empty">点击左侧任意成员查看直连端点、字节统计与快捷测通操作。</div>
+              <div id="pd-body" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+                <div class="info-list">
+                  <div class="info-row"><span class="info-k">虚拟 IP</span><span class="info-v" id="pd-ip">--</span></div>
+                  <div class="info-row"><span class="info-k">远端 UDP 端点</span><span class="info-v" id="pd-ep">--</span></div>
+                  <div class="info-row"><span class="info-k">传输路径</span><span class="info-v" id="pd-tr">--</span></div>
+                  <div class="info-row"><span class="info-k">流量统计</span><span class="info-v" id="pd-bytes">--</span></div>
+                  <div class="info-row"><span class="info-k">完整 Peer ID</span><span class="info-v" id="pd-id">--</span></div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                  <button class="btn btn-primary btn-sm" id="pd-btn-ping">Ping 该节点</button>
+                  <button class="btn btn-secondary btn-sm" id="pd-btn-target">设为测试目标</button>
+                  <button class="btn btn-secondary btn-sm" id="pd-btn-copy-ep">复制端点</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: TOOLS -->
+        <section id="tab-tools" class="tab-panel hidden">
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">隧道连通性自测 (ICMP Ping &amp; TCP :7000 回声)</span>
+                <span class="hint">直连建立后可用于核验数据面往返延迟</span>
+              </div>
+              <div class="chips" id="tool-target-chips"></div>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <input class="input mono" id="inp-target-ip" placeholder="输入目标虚拟 IP，例如 10.9.0.2" style="flex:1;min-width:200px;" />
+                <button class="btn btn-primary" id="btn-run-ping">Ping 4 次</button>
+                <button class="btn btn-secondary" id="btn-run-echo">TCP :7000 回声</button>
+              </div>
+              <div class="grid-2">
+                <div class="metric-card">
+                  <span class="metric-label">Ping 结果</span>
+                  <span class="hint" id="res-ping">尚未测试</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">TCP :7000 回声结果</span>
+                  <span class="hint" id="res-echo">尚未测试</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">本地 NAT 与运营商出口池诊断 (nat-check)</span>
+                <button class="btn btn-secondary btn-sm" id="btn-run-nat">立即检测 NAT</button>
+              </div>
+              <div class="hint" id="res-nat-summary">使用已配置的服务器及多点 STUN 探测本地 NAT 类型、PortStep 与 CGNAT 出口段。</div>
+              <div class="info-list hidden" id="res-nat-list">
+                <div class="info-row"><span class="info-k">NAT 类型</span><span class="info-v" id="nat-type">--</span></div>
+                <div class="info-row"><span class="info-k">本机 / 公网映射</span><span class="info-v" id="nat-addrs">--</span></div>
+                <div class="info-row"><span class="info-k">端口步长 / 保留</span><span class="info-v" id="nat-step">--</span></div>
+                <div class="info-row"><span class="info-k">观测出口池</span><span class="info-v" id="nat-pool">--</span></div>
+                <div class="info-row"><span class="info-k">判定依据</span><span class="info-v" id="nat-ev">--</span></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">房间节点直连消息 (不经过服务端转发)</span>
+                <select class="input" id="sel-chat-target" style="width:auto;height:32px;">
+                  <option value="broadcast">全部成员（广播）</option>
+                </select>
+              </div>
+              <div class="chat-box" id="chat-box"></div>
+              <div style="display:flex;gap:10px;">
+                <input class="input" id="inp-chat" placeholder="输入测试消息，按 Enter 发送..." />
+                <button class="btn btn-primary" id="btn-send-chat">发送</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: LOGS -->
+        <section id="tab-logs" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div class="chips">
+                <button class="chip active" data-logfilter="all">全部</button>
+                <button class="chip" data-logfilter="info">摘要/状态</button>
+                <button class="chip" data-logfilter="punch">打洞调试</button>
+                <button class="chip" data-logfilter="err">警告/错误</button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <label class="hint" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                  <input type="checkbox" id="chk-autoscroll" checked /> 自动滚动
+                </label>
+                <button class="btn btn-secondary btn-sm" id="btn-copy-logs">复制</button>
+                <button class="btn btn-secondary btn-sm" id="btn-clear-logs">清空</button>
+              </div>
+            </div>
+            <div class="terminal" id="log-terminal"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- SETTINGS MODAL -->
+<div class="modal-backdrop" id="modal-settings">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="连接与策略设置">
+    <div class="modal-head">
+      <span class="card-title">连接设置与预设档案</span>
+      <button class="btn btn-secondary btn-sm" id="btn-close-settings">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div class="card" style="padding:14px;">
+        <span class="field-label">快捷导入 p2p:// 分享链接</span>
+        <div style="display:flex;gap:8px;">
+          <input class="input mono" id="set-p2p-url" placeholder="p2p://user:secret@1.2.3.4:8080/demo?tls=1&stun=..." />
+          <button class="btn btn-secondary" id="btn-parse-url">解析填入</button>
+        </div>
+      </div>
+
+      <div id="profiles-section" class="card hidden" style="padding:14px;">
+        <div class="card-head">
+          <span class="field-label">已保存的房间档案（点击切换）</span>
+        </div>
+        <div class="chips" id="profiles-list"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field-row">
+          <label class="field-label">信令服务器 (host:port)</label>
+          <input class="input mono" id="set-server" placeholder="1.2.3.4:8080" />
+        </div>
+        <div class="field-row">
+          <label class="field-label">房间名</label>
+          <input class="input mono" id="set-room" placeholder="demo" />
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="field-row">
+          <label class="field-label">房间令牌 Token (可选)</label>
+          <input class="input mono" id="set-token" />
+        </div>
+        <div class="field-row">
+          <label class="field-label">认证用户名 (可选)</label>
+          <input class="input" id="set-user" />
+        </div>
+        <div class="field-row">
+          <label class="field-label">共享密码 Secret (可选)</label>
+          <input class="input" type="password" id="set-secret" />
+        </div>
+      </div>
+
+      <div class="field-row">
+        <label class="field-label">额外 STUN 观测点 (逗号分隔，可选)</label>
+        <input class="input mono" id="set-stun" placeholder="stun.miwifi.com:3478,stun.chat.bilibili.com:3478" />
+      </div>
+
+      <div class="grid-2">
+        <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid var(--border);border-radius:12px;">
+          <span>接入后自动开启 WireGuard 虚拟网卡</span>
+          <input type="checkbox" id="set-autotun" />
+        </label>
+        <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid var(--border);border-radius:12px;">
+          <span>启用 TLS 信令加密</span>
+          <input type="checkbox" id="set-tls" />
+        </label>
+      </div>
+
+      <div class="grid-2" id="tls-extra-row">
+        <div class="field-row">
+          <label class="field-label">TLS ServerName (SNI，可选)</label>
+          <input class="input mono" id="set-tls-name" />
+        </div>
+        <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid var(--border);border-radius:12px;margin-top:20px;">
+          <span>跳过 TLS 证书校验 (仅限自签名)</span>
+          <input type="checkbox" id="set-tls-insecure" />
+        </label>
+      </div>
+
+      <details>
+        <summary style="cursor:pointer;font-weight:600;color:var(--muted);">高级 NAT4 与打洞调优参数</summary>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px;">
+          <div class="grid-3">
+            <div class="field-row">
+              <label class="field-label">预测套接字池</label>
+              <input class="input mono" type="number" id="set-sockets" />
+            </div>
+            <div class="field-row">
+              <label class="field-label">提前升级阈值 (ms)</label>
+              <input class="input mono" type="number" id="set-escalate" />
+            </div>
+            <div class="field-row">
+              <label class="field-label">打洞发包上限 (pps)</label>
+              <input class="input mono" type="number" id="set-pps" />
+            </div>
+          </div>
+          <div class="grid-3">
+            <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="set-predict" /> 对称端口预测</label>
+            <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="set-lan" /> 同局域网直连</label>
+            <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="set-upnp" /> UPnP / NAT-PMP</label>
+            <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="set-ipv6" /> IPv6 双栈优先</label>
+            <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="set-debug" /> 详细打洞调试日志</label>
+            <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="set-legacy" /> 旧版 mesh (A/B)</label>
+          </div>
+        </div>
+      </details>
+
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input class="input" id="set-profile-name" placeholder="为当前配置命名以便存为档案（例如：家里电脑）" />
+        <button class="btn btn-secondary" id="btn-save-profile">存为档案</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-secondary" id="btn-cancel-settings">取消</button>
+      <button class="btn btn-primary" id="btn-save-settings">保存配置</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const qs = new URLSearchParams(window.location.search);
+  const urlToken = qs.get("token") || "";
+  if (urlToken) {
+    qs.delete("token");
+    const clean = window.location.pathname + (qs.toString() ? "?" + qs.toString() : "");
+    window.history.replaceState({}, "", clean);
+  }
+
+  let state = null;
+  let activeTab = "overview";
+  let selectedPeerKey = "";
+  let logFilter = "all";
+  let toastTimer = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  async function api(path, method = "GET", body = null) {
+    const headers = {};
+    if (urlToken) headers["X-Session-Token"] = urlToken;
+    if (body !== null) headers["Content-Type"] = "application/json";
+    const resp = await fetch(path, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || ("请求失败 (" + resp.status + ")"));
+    }
+    return data;
+  }
+
+  function applyTheme(pref) {
+    const root = document.documentElement;
+    if (pref === "dark") {
+      root.setAttribute("data-theme", "dark");
+    } else if (pref === "light") {
+      root.setAttribute("data-theme", "light");
+    } else {
+      const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      root.setAttribute("data-theme", dark ? "dark" : "light");
+    }
+  }
+
+  function shortId(id) {
+    if (!id) return "--";
+    return id.length > 12 ? id.slice(0, 8) + "…" + id.slice(-4) : id;
+  }
+
+  function fmtBytes(n) {
+    if (!n) return "0 B";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function translateNat(nat) {
+    const map = {
+      open: "公网直通 (Open)",
+      full_cone: "完全锥形 (Full Cone)",
+      restricted_cone: "IP 受限锥形",
+      port_restricted_cone: "端口受限锥形",
+      cone: "锥形 (Cone)",
+      symmetric: "对称 NAT (NAT4)",
+      unmeasurable: "受限/未知 (按对称处理)",
+      blocked: "UDP 受阻",
+      unknown: "未检测",
+    };
+    return map[nat] || nat || "未检测";
+  }
+
+  function copyClip(text, label) {
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(
+      () => showToast("已复制" + (label ? " " + label : "")),
+      () => showToast("复制失败，请手动复制")
+    );
+  }
+
+  function setTab(tab) {
+    activeTab = tab;
+    const titles = {
+      overview: "总览控制台",
+      peers: "节点拓扑",
+      tools: "工具与消息",
+      logs: "运行日志",
+    };
+    $("topbar-title").textContent = titles[tab] || "总览控制台";
+    document.querySelectorAll(".nav-btn, .mobile-nav .chip").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.querySelectorAll(".tab-panel").forEach((sec) => {
+      sec.classList.toggle("hidden", sec.id !== "tab-" + tab);
+    });
+  }
+
+  function render() {
+    if (!state) return;
+    applyTheme(state.config.theme);
+    const themeLabel = { system: "主题:自动", light: "主题:浅色", dark: "主题:深色" };
+    $("btn-theme").textContent = themeLabel[state.config.theme] || "主题";
+
+    const hasRoom = Boolean(state.config.serverAddr && state.config.room);
+    const chip = $("topbar-room");
+    if (state.config.room) {
+      chip.textContent = "#" + state.config.room;
+      chip.classList.remove("hidden");
+    } else {
+      chip.classList.add("hidden");
+    }
+
+    $("btn-refresh").classList.toggle("hidden", !state.hasSession);
+    $("nav-peer-count").textContent = String((state.peers || []).length);
+    $("nav-log-count").textContent = String((state.logs || []).length);
+
+    // Windows env badges
+    const p = state.platform || {};
+    const adminEl = $("env-admin");
+    adminEl.textContent = p.isAdmin ? "管理员" : "普通权限";
+    adminEl.className = "tag " + (p.isAdmin ? "tag-ok" : "tag-warn");
+
+    const wtEl = $("env-wintun");
+    wtEl.textContent = p.wintunReady ? "已就绪" : "缺失";
+    wtEl.className = "tag " + (p.wintunReady ? "tag-ok" : "tag-err");
+
+    const echoEl = $("env-echo");
+    echoEl.textContent = state.echoListening ? ":" + state.echoPort + " 运行中" : "未监听";
+    echoEl.className = "tag " + (state.echoListening ? "tag-ok" : "tag-warn");
+
+    // Top readiness banner (Windows only / non-ready)
+    const banner = $("banner-win-ready");
+    const needWintun = p.os === "windows" && !p.wintunReady;
+    const needAdmin = p.os === "windows" && !p.isAdmin;
+    if (needWintun || needAdmin) {
+      const parts = [];
+      if (needWintun) parts.push("未检测到 wintun.dll（创建虚拟网卡必需）");
+      if (needAdmin) parts.push("当前非管理员权限（开启网卡与放行防火墙需 UAC 提权）");
+      $("banner-win-text").textContent = parts.join(" · ");
+      $("btn-get-wintun").classList.toggle("hidden", !needWintun);
+      $("btn-elevate").classList.toggle("hidden", !needAdmin);
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+
+    // Hero Card
+    const hero = $("hero-card");
+    const online = state.hasSession && (state.phase === "connected" || state.phase === "connecting");
+    hero.classList.toggle("online", online);
+    const dot = $("hero-dot");
+    dot.classList.toggle("live", state.phase === "connected");
+
+    const phaseMap = {
+      idle: "待机中",
+      connecting: "正在信令握手与 NAT 探测…",
+      connected: state.tunnel === "on" ? "隧道在线 · 纯直连" : "已接入房间",
+      failed: "连接失败",
+      closed: "已断开",
+    };
+    $("hero-phase-text").textContent = phaseMap[state.phase] || state.phase;
+    $("hero-server").textContent = hasRoom ? state.config.serverAddr : "未配置服务器";
+
+    const ipEl = $("hero-ip");
+    if (state.localIp) {
+      ipEl.textContent = state.localIp;
+      ipEl.classList.remove("idle");
+      $("hero-sub").textContent = "虚拟子网 " + (state.subnet || "10.9.0.0/24") + " · 点击 IP 可复制";
+    } else if (hasRoom) {
+      ipEl.textContent = "准备就绪";
+      ipEl.classList.add("idle");
+      $("hero-sub").textContent = "房间 #" + state.config.room + " · 纯 P2P WireGuard 直连组网";
+    } else {
+      ipEl.textContent = "请先配置服务器与房间";
+      ipEl.classList.add("idle");
+      $("hero-sub").textContent = "支持粘贴 p2p:// 链接一键加入现有房间";
+    }
+
+    const errBox = $("hero-err");
+    if (state.error) {
+      errBox.textContent = state.error;
+      errBox.classList.remove("hidden");
+    } else {
+      errBox.classList.add("hidden");
+    }
+
+    // Hero Actions
+    const actBox = $("hero-actions");
+    actBox.replaceChildren();
+    if (!hasRoom) {
+      const b = document.createElement("button");
+      b.className = "btn btn-primary";
+      b.textContent = "配置服务器与房间";
+      b.onclick = openSettings;
+      actBox.appendChild(b);
+    } else {
+      const primary = document.createElement("button");
+      primary.className = online ? "btn btn-hero" : "btn btn-primary";
+      primary.disabled = state.busy;
+      primary.textContent = state.busy ? "处理中…" : (state.hasSession ? "重连会话" : "接入房间");
+      primary.onclick = () => runAction("/api/connect");
+      actBox.appendChild(primary);
+
+      if (state.hasSession) {
+        const leave = document.createElement("button");
+        leave.className = "btn btn-hero-outline";
+        leave.textContent = "离开房间";
+        leave.onclick = () => runAction("/api/disconnect");
+        actBox.appendChild(leave);
+      }
+    }
+
+    // Metrics
+    const dEl = $("m-direct");
+    dEl.textContent = state.directPeers + " / " + (state.peers || []).length;
+    dEl.classList.toggle("ok", state.directPeers > 0);
+    $("m-nat").textContent = translateNat(state.natType);
+    $("m-tun").textContent = state.tunnel === "on" ? (state.tunName || "p2p-tun") : (state.tunnel === "starting" ? "启动中…" : "未启用");
+    $("m-tun").classList.toggle("ok", state.tunnel === "on");
+    $("m-fw").textContent = state.tunnel === "on" ? (state.firewallOk ? "已放行" : "受限") : "待机";
+    $("m-fw").classList.toggle("ok", state.tunnel === "on" && state.firewallOk);
+
+    // TUN Card
+    const chk = $("chk-tunnel");
+    chk.checked = state.tunnel !== "off";
+    chk.disabled = !state.hasSession || state.tunnel === "starting";
+    const ifBadge = $("tun-if-badge");
+    if (state.tunnel === "on") {
+      ifBadge.textContent = state.tunName || "p2p-tun";
+      ifBadge.classList.remove("hidden");
+    } else {
+      ifBadge.classList.add("hidden");
+    }
+    $("tun-desc").textContent =
+      state.tunnel === "on"
+        ? (state.firewallNote || "虚拟网卡已就绪，可通过 10.9.0.x 互访")
+        : "开启后建立 WireGuard 隧道并自动放行虚拟子网防火墙";
+    const tunErr = $("tun-err-box");
+    if (state.tunError) {
+      tunErr.textContent = "虚拟网卡错误：" + state.tunError;
+      tunErr.classList.remove("hidden");
+    } else {
+      tunErr.classList.add("hidden");
+    }
+
+    // Info Card
+    $("info-id").textContent = shortId(state.localId);
+    $("info-tls").textContent = state.config.tls ? "TLS 加密" : "TCP 明文";
+    $("info-punch").textContent = "池 " + state.config.predictionSockets + " · 提前升级 " + state.config.escalateAfterMs + " ms · " + state.config.punchPPS + " pps";
+    $("info-stun").textContent = state.config.stunList || "信令下发 + 内置多点 STUN";
+
+    renderPeers();
+    renderTools();
+    renderLogs();
+  }
+
+  function renderPeers() {
+    const list = $("peer-list");
+    const peers = state.peers || [];
+    list.replaceChildren();
+    if (peers.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "card";
+      const t = document.createElement("div");
+      t.className = "card-title";
+      t.textContent = state.hasSession ? "正在等待其他节点加入…" : "尚未接入房间";
+      const d = document.createElement("div");
+      d.className = "hint";
+      d.textContent = state.hasSession
+        ? "在另一台手机或电脑使用相同服务器与房间名（或导入同一条 p2p:// 链接），上线后将自动双向直连。"
+        : "请先在「总览控制台」点击接入房间。";
+      empty.append(t, d);
+      list.appendChild(empty);
+      $("pd-empty").classList.remove("hidden");
+      $("pd-body").classList.add("hidden");
+      $("pd-badge").textContent = "无节点";
+      return;
+    }
+
+    let currentPeer = peers.find((p) => (p.virtualIp + "|" + p.peerId) === selectedPeerKey) || peers[0];
+    selectedPeerKey = currentPeer.virtualIp + "|" + currentPeer.peerId;
+
+    for (const row of peers) {
+      const key = row.virtualIp + "|" + row.peerId;
+      const card = document.createElement("div");
+      card.className = "peer-card" + (key === selectedPeerKey ? " selected" : "");
+      card.onclick = () => {
+        selectedPeerKey = key;
+        renderPeers();
+      };
+
+      const bar = document.createElement("div");
+      bar.className = "peer-bar" + (row.connected ? " direct" : "");
+
+      const meta = document.createElement("div");
+      meta.className = "peer-meta";
+
+      const top = document.createElement("div");
+      top.className = "peer-ip";
+      top.textContent = row.virtualIp || "分配中…";
+
+      const tag = document.createElement("span");
+      if (row.connected) {
+        tag.className = "tag tag-ok";
+        tag.textContent = row.transport || "punched";
+      } else {
+        tag.className = "tag tag-warn";
+        tag.textContent = "打洞探测中";
+      }
+      top.appendChild(tag);
+
+      const ep = document.createElement("div");
+      ep.className = "peer-ep";
+      ep.textContent = (row.endpoint || "等待远端 UDP 地址") + " · ↑" + fmtBytes(row.bytesSent) + " ↓" + fmtBytes(row.bytesReceived);
+
+      meta.append(top, ep);
+      card.append(bar, meta);
+      list.appendChild(card);
+    }
+
+    // Detail Pane
+    $("pd-empty").classList.add("hidden");
+    $("pd-body").classList.remove("hidden");
+    $("pd-badge").textContent = currentPeer.connected ? "已直连" : "打洞中";
+    $("pd-badge").className = "tag " + (currentPeer.connected ? "tag-ok" : "tag-warn");
+    $("pd-ip").textContent = currentPeer.virtualIp || "--";
+    $("pd-ep").textContent = currentPeer.endpoint || "--";
+    $("pd-tr").textContent = currentPeer.transport || (currentPeer.connected ? "punched" : "探测中");
+    $("pd-bytes").textContent = "发送 " + fmtBytes(currentPeer.bytesSent) + " / 接收 " + fmtBytes(currentPeer.bytesReceived);
+    $("pd-id").textContent = currentPeer.peerId || "--";
+
+    $("pd-btn-ping").onclick = () => {
+      if (!currentPeer.virtualIp) return;
+      $("inp-target-ip").value = currentPeer.virtualIp;
+      setTab("tools");
+      runAction("/api/tools/ping", { target: currentPeer.virtualIp });
+    };
+    $("pd-btn-target").onclick = () => {
+      if (!currentPeer.virtualIp) return;
+      $("inp-target-ip").value = currentPeer.virtualIp;
+      runAction("/api/target", { ip: currentPeer.virtualIp }, "已设为测通目标 " + currentPeer.virtualIp);
+    };
+    $("pd-btn-copy-ep").onclick = () => copyClip(currentPeer.endpoint, "远端端点");
+  }
+
+  function renderTools() {
+    const chips = $("tool-target-chips");
+    chips.replaceChildren();
+    const peers = (state.peers || []).filter((p) => p.virtualIp);
+    const inp = $("inp-target-ip");
+    if (document.activeElement !== inp && state.targetIp && !inp.value) {
+      inp.value = state.targetIp;
+    }
+
+    const sel = $("sel-chat-target");
+    const prevSel = sel.value;
+    sel.replaceChildren();
+    const optAll = document.createElement("option");
+    optAll.value = "broadcast";
+    optAll.textContent = "全部成员（广播）";
+    sel.appendChild(optAll);
+
+    for (const p of peers) {
+      const c = document.createElement("button");
+      c.className = "chip" + (inp.value === p.virtualIp ? " active" : "");
+      c.textContent = p.virtualIp;
+      c.onclick = () => {
+        inp.value = p.virtualIp;
+        runAction("/api/target", { ip: p.virtualIp });
+      };
+      chips.appendChild(c);
+
+      const o = document.createElement("option");
+      o.value = p.virtualIp;
+      o.textContent = "发往 " + p.virtualIp;
+      sel.appendChild(o);
+    }
+    if ([...sel.options].some((o) => o.value === prevSel)) {
+      sel.value = prevSel;
+    }
+
+    $("btn-run-ping").disabled = state.pingBusy;
+    $("btn-run-ping").textContent = state.pingBusy ? "Ping 执行中…" : "Ping 4 次";
+    $("btn-run-echo").disabled = state.echoBusy;
+    $("btn-run-echo").textContent = state.echoBusy ? "连接回声…" : "TCP :7000 回声";
+    $("btn-run-nat").disabled = state.natBusy;
+    $("btn-run-nat").textContent = state.natBusy ? "正在探测…" : "立即检测 NAT";
+
+    if (state.pingResult) {
+      const pr = state.pingResult;
+      $("res-ping").textContent = pr.detail || (pr.reachable ? "通畅" : "超时");
+      $("res-ping").style.color = pr.reachable ? "var(--success)" : "var(--err)";
+    }
+    if (state.echoResult) {
+      const er = state.echoResult;
+      $("res-echo").textContent = er.ok ? ("往返 " + er.rttMs + " ms · 收到: " + er.reply) : ("失败: " + er.error);
+      $("res-echo").style.color = er.ok ? "var(--success)" : "var(--err)";
+    }
+
+    if (state.natResult) {
+      const nr = state.natResult;
+      if (nr.ok) {
+        $("res-nat-summary").textContent = "耗时 " + nr.durationMs + " ms";
+        $("res-nat-list").classList.remove("hidden");
+        $("nat-type").textContent = translateNat(nr.natType) + (nr.blockRange ? " (PBA " + nr.blockRange + ")" : "");
+        $("nat-addrs").textContent = (nr.localAddr || "--") + " -> " + (nr.publicAddr || "--");
+        $("nat-step").textContent = "步长 " + nr.portStep + " · 端口保留: " + nr.preserve;
+        $("nat-pool").textContent = nr.egressPool || ((nr.egressIPs || []).join(", ") || "单出口 IP");
+        $("nat-ev").textContent = nr.evidence || "--";
+      } else {
+        $("res-nat-summary").textContent = "检测失败：" + nr.error;
+        $("res-nat-list").classList.add("hidden");
+      }
+    }
+
+    // Chat
+    const box = $("chat-box");
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.replaceChildren();
+    const msgs = state.messages || [];
+    if (msgs.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "hint";
+      empty.textContent = "暂无消息，接入房间后可向房间内节点发送纯直连文本测试。";
+      box.appendChild(empty);
+    } else {
+      for (const m of msgs) {
+        const div = document.createElement("div");
+        div.className = "msg " + (m.outbound ? "out" : "in");
+        const meta = document.createElement("div");
+        meta.className = "msg-meta";
+        meta.textContent = (m.outbound ? "我 -> " : "来自 ") + m.peer + " · " + m.ts;
+        const body = document.createElement("div");
+        body.textContent = m.text;
+        div.append(meta, body);
+        box.appendChild(div);
+      }
+      if (atBottom) box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  function renderLogs() {
+    const term = $("log-terminal");
+    const auto = $("chk-autoscroll").checked;
+    const logs = (state.logs || []).filter((l) => {
+      if (logFilter === "all") return true;
+      if (logFilter === "err") return l.kind === "err" || l.kind === "warn";
+      return l.kind === logFilter;
+    });
+    term.replaceChildren();
+    for (const l of logs) {
+      const line = document.createElement("div");
+      line.className = "log-line" + (l.kind === "err" ? " log-err" : l.kind === "warn" ? " log-warn" : l.kind === "punch" ? " log-punch" : "");
+      const ts = document.createElement("span");
+      ts.className = "log-ts";
+      ts.textContent = l.ts;
+      line.append(ts, document.createTextNode(l.text));
+      term.appendChild(line);
+    }
+    if (auto) term.scrollTop = term.scrollHeight;
+  }
+
+  async function runAction(url, body = {}, okMsg = "") {
+    try {
+      await api(url, "POST", body);
+      if (okMsg) showToast(okMsg);
+      await refreshState();
+    } catch (e) {
+      showToast(e.message || "操作失败");
+    }
+  }
+
+  async function refreshState() {
+    state = await api("/api/state");
+    render();
+  }
+
+  function fillSettingsForm(cfg) {
+    $("set-server").value = cfg.serverAddr || "";
+    $("set-room").value = cfg.room || "";
+    $("set-token").value = cfg.token || "";
+    $("set-user").value = cfg.authUser || "";
+    $("set-secret").value = cfg.authSecret || "";
+    $("set-stun").value = cfg.stunList || "";
+    $("set-autotun").checked = Boolean(cfg.autoTunnel);
+    $("set-tls").checked = Boolean(cfg.tls);
+    $("set-tls-name").value = cfg.tlsServerName || "";
+    $("set-tls-insecure").checked = Boolean(cfg.tlsInsecureSkipVerify);
+    $("set-sockets").value = cfg.predictionSockets ?? 128;
+    $("set-escalate").value = cfg.escalateAfterMs ?? 2000;
+    $("set-pps").value = cfg.punchPPS ?? 1500;
+    $("set-predict").checked = Boolean(cfg.portPrediction);
+    $("set-lan").checked = Boolean(cfg.enableLAN);
+    $("set-upnp").checked = Boolean(cfg.enableUPnP);
+    $("set-ipv6").checked = Boolean(cfg.enableIPv6);
+    $("set-debug").checked = Boolean(cfg.debug);
+    $("set-legacy").checked = Boolean(cfg.legacyMesh);
+  }
+
+  function collectSettingsForm() {
+    const base = state ? state.config : {};
+    return {
+      ...base,
+      serverAddr: $("set-server").value.trim(),
+      room: $("set-room").value.trim(),
+      token: $("set-token").value.trim(),
+      authUser: $("set-user").value.trim(),
+      authSecret: $("set-secret").value.trim(),
+      stunList: $("set-stun").value.trim(),
+      autoTunnel: $("set-autotun").checked,
+      tls: $("set-tls").checked,
+      tlsServerName: $("set-tls-name").value.trim(),
+      tlsInsecureSkipVerify: $("set-tls-insecure").checked,
+      predictionSockets: parseInt($("set-sockets").value, 10) || 128,
+      escalateAfterMs: parseInt($("set-escalate").value, 10) || 2000,
+      punchPPS: parseInt($("set-pps").value, 10) || 1500,
+      portPrediction: $("set-predict").checked,
+      enableLAN: $("set-lan").checked,
+      enableUPnP: $("set-upnp").checked,
+      enableIPv6: $("set-ipv6").checked,
+      debug: $("set-debug").checked,
+      legacyMesh: $("set-legacy").checked,
+    };
+  }
+
+  function renderProfiles() {
+    const profiles = (state && state.profiles) || [];
+    const sec = $("profiles-section");
+    const list = $("profiles-list");
+    list.replaceChildren();
+    if (profiles.length === 0) {
+      sec.classList.add("hidden");
+      return;
+    }
+    sec.classList.remove("hidden");
+    for (const p of profiles) {
+      const wrap = document.createElement("div");
+      wrap.className = "chip";
+      wrap.style.display = "inline-flex";
+      wrap.style.alignItems = "center";
+      wrap.style.gap = "6px";
+      const nameBtn = document.createElement("span");
+      nameBtn.textContent = p.name;
+      nameBtn.onclick = () => {
+        fillSettingsForm(p.config);
+        showToast("已载入档案：" + p.name);
+      };
+      const delBtn = document.createElement("span");
+      delBtn.textContent = "×";
+      delBtn.style.cursor = "pointer";
+      delBtn.style.color = "var(--err)";
+      delBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        await api("/api/profiles/" + encodeURIComponent(p.id), "DELETE");
+        await refreshState();
+        renderProfiles();
+      };
+      wrap.append(nameBtn, delBtn);
+      list.appendChild(wrap);
+    }
+  }
+
+  function openSettings() {
+    if (state) {
+      fillSettingsForm(state.config);
+      renderProfiles();
+    }
+    $("modal-settings").classList.add("open");
+  }
+  function closeSettings() {
+    $("modal-settings").classList.remove("open");
+  }
+
+  // Event Wiring
+  document.querySelectorAll(".nav-btn, .mobile-nav .chip").forEach((b) => {
+    b.onclick = () => setTab(b.dataset.tab);
+  });
+  document.querySelectorAll("[data-logfilter]").forEach((b) => {
+    b.onclick = () => {
+      logFilter = b.dataset.logfilter;
+      document.querySelectorAll("[data-logfilter]").forEach((x) => x.classList.toggle("active", x === b));
+      renderLogs();
+    };
+  });
+
+  $("hero-ip").onclick = () => {
+    if (state && state.localIp) copyClip(state.localIp, "虚拟 IP " + state.localIp);
+  };
+  $("chk-tunnel").onchange = (e) => runAction("/api/tunnel", { enable: e.target.checked });
+  $("btn-open-settings").onclick = openSettings;
+  $("btn-mobile-settings").onclick = openSettings;
+  $("btn-close-settings").onclick = closeSettings;
+  $("btn-cancel-settings").onclick = closeSettings;
+  $("btn-refresh").onclick = () => runAction("/api/refresh", {}, "状态已刷新");
+  $("btn-quit").onclick = () => runAction("/api/quit", {}, "正在安全断开并退出…");
+  $("btn-elevate").onclick = () => runAction("/api/platform/elevate", {}, "正在启动管理员实例…");
+  $("btn-get-wintun").onclick = async () => {
+    $("btn-get-wintun").disabled = true;
+    $("btn-get-wintun").textContent = "正在下载…";
+    try {
+      const res = await api("/api/platform/download-wintun", "POST", {});
+      showToast("wintun.dll 已就绪：" + (res.path || ""));
+      await refreshState();
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      $("btn-get-wintun").disabled = false;
+      $("btn-get-wintun").textContent = "一键下载 wintun.dll";
+    }
+  };
+
+  $("btn-theme").onclick = () => {
+    if (!state) return;
+    const order = ["system", "light", "dark"];
+    const next = order[(order.indexOf(state.config.theme || "system") + 1) % order.length];
+    const labels = { system: "跟随系统", light: "浅色模式", dark: "深色模式" };
+    runAction("/api/config", { ...state.config, theme: next }, "已切换为" + labels[next]);
+  };
+
+  $("btn-copy-p2p").onclick = async () => {
+    if (!state) return;
+    try {
+      const res = await api("/api/url/format", "POST", state.config);
+      copyClip(res.url, "p2p:// 分享链接");
+    } catch (e) {
+      showToast(e.message);
+    }
+  };
+
+  $("btn-parse-url").onclick = async () => {
+    const raw = $("set-p2p-url").value.trim();
+    if (!raw) return showToast("请先粘贴 p2p:// 链接");
+    try {
+      const res = await api("/api/url/parse", "POST", { url: raw, base: collectSettingsForm() });
+      fillSettingsForm(res.config);
+      showToast("已解析 p2p:// 链接并填入表单");
+    } catch (e) {
+      showToast(e.message);
+    }
+  };
+
+  $("btn-save-settings").onclick = async () => {
+    try {
+      await api("/api/config", "POST", collectSettingsForm());
+      closeSettings();
+      showToast("配置已保存");
+      await refreshState();
+    } catch (e) {
+      showToast(e.message);
+    }
+  };
+
+  $("btn-save-profile").onclick = async () => {
+    try {
+      await api("/api/profiles", "POST", {
+        name: $("set-profile-name").value.trim(),
+        config: collectSettingsForm(),
+      });
+      $("set-profile-name").value = "";
+      showToast("已保存房间档案");
+      await refreshState();
+      renderProfiles();
+    } catch (e) {
+      showToast(e.message);
+    }
+  };
+
+  $("btn-run-ping").onclick = () => {
+    const t = $("inp-target-ip").value.trim();
+    runAction("/api/tools/ping", { target: t });
+  };
+  $("btn-run-echo").onclick = () => {
+    const t = $("inp-target-ip").value.trim();
+    runAction("/api/tools/echo", { target: t, payload: "ping-from-win" });
+  };
+  $("btn-run-nat").onclick = () => runAction("/api/tools/nat-check", {});
+
+  async function sendChatNow() {
+    const txt = $("inp-chat").value.trim();
+    if (!txt) return;
+    try {
+      await api("/api/chat", "POST", { target: $("sel-chat-target").value, text: txt });
+      $("inp-chat").value = "";
+      await refreshState();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+  $("btn-send-chat").onclick = sendChatNow;
+  $("inp-chat").onkeydown = (e) => {
+    if (e.key === "Enter") sendChatNow();
+  };
+
+  $("btn-clear-logs").onclick = () => runAction("/api/logs/clear", {});
+  $("btn-copy-logs").onclick = () => {
+    if (!state) return;
+    const text = (state.logs || []).map((l) => l.ts + " " + l.text).join("\n");
+    copyClip(text, "全部日志");
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeSettings();
+  });
+
+  // Boot & SSE Live Stream
+  async function boot() {
+    try {
+      await refreshState();
+    } catch (e) {
+      showToast("加载状态失败：" + e.message);
+    }
+    const sseUrl = "/api/events" + (urlToken ? "?token=" + encodeURIComponent(urlToken) : "");
+    const es = new EventSource(sseUrl);
+    es.addEventListener("state", (ev) => {
+      try {
+        state = JSON.parse(ev.data);
+        render();
+      } catch (_) {}
+    });
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

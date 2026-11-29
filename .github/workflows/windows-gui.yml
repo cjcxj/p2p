@@ -1,0 +1,64 @@
+name: windows-gui
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'cmd/p2p-gui/**'
+      - 'cmd/p2p/**'
+      - 'cmd/internal/**'
+      - 'sdk/**'
+      - 'core/**'
+      - 'wgengine/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/windows-gui.yml'
+  pull_request:
+    paths:
+      - 'cmd/p2p-gui/**'
+      - 'cmd/p2p/**'
+      - 'cmd/internal/**'
+      - 'sdk/**'
+      - 'core/**'
+      - 'wgengine/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/windows-gui.yml'
+  workflow_dispatch:
+
+jobs:
+  windows-gui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.5"
+          cache: true
+
+      - name: vet Windows GUI (linux & windows targets)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go vet ./cmd/p2p-gui
+          GOOS=windows GOARCH=amd64 go vet ./cmd/p2p-gui
+
+      - name: unit test Windows GUI package
+        run: go test -race -v ./cmd/p2p-gui
+
+      - name: build p2p-gui.exe (windows/amd64, CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          mkdir -p /tmp/win-gui-out
+          go build -trimpath -ldflags "-s -w -H windowsgui" -o /tmp/win-gui-out/p2p-gui.exe ./cmd/p2p-gui
+          go build -trimpath -ldflags "-s -w" -o /tmp/win-gui-out/p2p.exe ./cmd/p2p
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2p-gui-win-amd64
+          path: /tmp/win-gui-out/*.exe
