@@ -22,7 +22,6 @@ object Prefs {
     private const val KEY_AUTO_RECONNECT = "auto_reconnect"
     private const val KEY_DEBUG = "debug"
     private const val KEY_PLAINTEXT = "plaintext"
-    private const val KEY_LEGACY = "legacy_mesh"
     private const val KEY_TARGET = "target_ip"
     private const val KEY_PROFILES = "profiles_json"
 
@@ -42,7 +41,6 @@ object Prefs {
             autoReconnectOnNetworkChange = p.getBoolean(KEY_AUTO_RECONNECT, true),
             debug = p.getBoolean(KEY_DEBUG, true),
             plaintext = p.getBoolean(KEY_PLAINTEXT, false),
-            legacyMesh = p.getBoolean(KEY_LEGACY, false),
         )
     }
 
@@ -61,7 +59,6 @@ object Prefs {
             .putBoolean(KEY_AUTO_RECONNECT, cfg.autoReconnectOnNetworkChange)
             .putBoolean(KEY_DEBUG, cfg.debug)
             .putBoolean(KEY_PLAINTEXT, cfg.plaintext)
-            .putBoolean(KEY_LEGACY, cfg.legacyMesh)
             .apply()
     }
 
@@ -102,7 +99,6 @@ object Prefs {
                                 autoReconnectOnNetworkChange = cfgObj.optBoolean("autoReconnect", true),
                                 debug = cfgObj.optBoolean("debug", true),
                                 plaintext = cfgObj.optBoolean("plaintext", false),
-                                legacyMesh = cfgObj.optBoolean("legacyMesh", false),
                             ),
                         )
                     )
@@ -129,7 +125,6 @@ object Prefs {
                 .put("autoReconnect", c.autoReconnectOnNetworkChange)
                 .put("debug", c.debug)
                 .put("plaintext", c.plaintext)
-                .put("legacyMesh", c.legacyMesh)
             arr.put(
                 JSONObject()
                     .put("id", p.id)

@@ -21,7 +21,6 @@ data class ConnConfig(
     val autoReconnectOnNetworkChange: Boolean = true,
     val debug: Boolean = true,
     val plaintext: Boolean = false,
-    val legacyMesh: Boolean = false,
 ) {
     val isValid: Boolean
         get() = serverAddr.isNotBlank() && room.isNotBlank()
@@ -70,7 +69,6 @@ data class ConnConfig(
         cfg.setEscalateAfterMs(escalateAfterMs.coerceIn(500, 30_000).toLong())
         cfg.setDebug(debug)
         cfg.setPlaintext(plaintext)
-        cfg.setLegacyMesh(legacyMesh)
         return cfg
     }
 }

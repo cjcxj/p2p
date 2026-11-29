@@ -478,7 +478,6 @@ private fun OverviewDashboard(
         ) {
             InfoRow("会话 ID", shortId(state.localId))
             InfoRow("信令协议", if (state.config.tls) "TLS 加密" else "明文 TCP")
-            InfoRow("数据面", if (state.config.legacyMesh) "旧版 mesh（A/B）" else "WireGuard 内核隧道")
             InfoRow("升级阈值", "${state.config.escalateAfterMs} ms · 切网自动重连${if (state.config.autoReconnectOnNetworkChange) "开启" else "关闭"}")
             InfoRow("STUN 列表", state.config.stunList.ifEmpty { "信令下发 + 内置多点" })
         }

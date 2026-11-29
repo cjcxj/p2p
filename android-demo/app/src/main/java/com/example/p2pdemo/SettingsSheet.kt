@@ -71,7 +71,7 @@ fun SettingsSheet(
     var profileName by remember { mutableStateOf("") }
     var showAdvanced by remember {
         mutableStateOf(
-            current.tls || current.escalateAfterMs != 2000 || current.plaintext || current.legacyMesh
+            current.tls || current.escalateAfterMs != 2000 || current.plaintext
         )
     }
 
@@ -309,12 +309,6 @@ fun SettingsSheet(
                             support = "仅测试用，两端必须同时打开",
                             checked = draft.plaintext,
                             onChange = { draft = draft.copy(plaintext = it) },
-                        )
-                        ToggleRow(
-                            label = "旧版 mesh 数据面",
-                            support = "A/B 对照：回到逐包转发比较性能",
-                            checked = draft.legacyMesh,
-                            onChange = { draft = draft.copy(legacyMesh = it) },
                         )
                     }
                 }
