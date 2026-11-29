@@ -127,6 +127,30 @@ func (n NATInfo) CandidateIPs() []net.IP {
 	return out
 }
 
+// hotIPsPerRound bounds how many candidate addresses the spray leg aims at with a
+// full window in a single round. A peer can announce dozens of sampled egress
+// addresses -- the server pushes its own STUN list and every hostname expands to
+// all of its A records -- and giving each one the full window turned a round into
+// 35 x 1024 = 35840 targets, which at the 1500pps ceiling takes 24 seconds and
+// therefore lands no useful coverage inside the connect window at all. The window
+// rotates one step per round instead, so the round stays bounded and every
+// candidate still gets full strength within len/hotIPsPerRound rounds.
+const hotIPsPerRound = 4
+
+// hotWindow returns the candidates this round sprays at full strength. The input
+// order is stable, so consecutive rounds walk the whole set.
+func hotWindow(ips []net.IP, round int) []net.IP {
+	if len(ips) <= hotIPsPerRound {
+		return ips
+	}
+	start := (round * hotIPsPerRound) % len(ips)
+	out := make([]net.IP, 0, hotIPsPerRound)
+	for i := 0; i < hotIPsPerRound; i++ {
+		out = append(out, ips[(start+i)%len(ips)])
+	}
+	return out
+}
+
 // SprayIPs returns the addresses the easy-side spray leg must cover: every
 // sampled candidate first (cheap, likely), then the whole announced egress
 // pool so a destination-rotating CGNAT cannot hide behind the one IP it uses
@@ -496,15 +520,21 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 				// Weighted anti-dilution spray. The announced pool can hold many
 				// addresses STUN never observed (a /28 has 16, only 2-3 sampled).
 				// Equal-window spray spends ~90% of the budget on cold IPs -- the
-				// 51s convergence we measured live. So OBSERVED egress IPs get the
-				// full window (interleaved, fast common case), while cold pool IPs
-				// keep max(half-window, coldSprayFloor) ports each -- enough to
-				// still collide with the peer's planted mappings so the rare
-				// UNSAMPLED-egress rescue (Unicom .102) does not regress. This is
-				// the formula the sibling build validated live (10/10, 2-4s).
-				observed := peer.CandidateIPs()
-				isObserved := make(map[string]bool, len(observed))
-				for _, ip := range observed {
+				// 51s convergence we measured live. So the egress IPs STUN did
+				// observe get the full window (interleaved, fast common case), while
+				// cold pool IPs keep max(half-window, coldSprayFloor) ports each --
+				// enough to still collide with the peer's planted mappings so the
+				// rare UNSAMPLED-egress rescue (Unicom .102) does not regress. This
+				// is the formula the sibling build validated live (10/10, 2-4s).
+				//
+				// Only hotIPsPerRound of the observed addresses are sprayed per round
+				// and the window rotates, because "observed" can now mean dozens of
+				// addresses; spraying all of them at full strength makes a round
+				// outlive the connect window and covers nothing.
+				candidates := peer.CandidateIPs()
+				observed := hotWindow(candidates, round)
+				isObserved := make(map[string]bool, len(candidates))
+				for _, ip := range candidates {
 					isObserved[ip.String()] = true
 				}
 				var coldIPs []net.IP

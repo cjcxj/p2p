@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.p2pdemo"
         minSdk = 24
         targetSdk = 36
-        versionCode = 22
-        versionName = "3.3"
+        versionCode = 23
+        versionName = "3.4"
     }
 
     // Release signing reads keystore.properties (gitignored) so the keystore

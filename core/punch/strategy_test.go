@@ -673,3 +673,60 @@ func TestPlanTargetsIPv6NeedsBothSides(t *testing.T) {
 		}
 	}
 }
+
+// A server-pushed STUN list, with every hostname expanded to all of its A records,
+// means a peer can announce dozens of sampled egress addresses. Spraying the full
+// window at each one turned a round into 35 x 1024 = 35840 targets, which at the
+// 1500pps ceiling takes 24 seconds -- so nothing useful was covered before the
+// connect window closed and NAT3<->NAT4 stopped linking altogether. A round must
+// stay bounded however many candidates arrive.
+func TestPlanTargetsSprayRoundStaysBounded(t *testing.T) {
+	cands := make([]net.IP, 0, 35)
+	for i := 1; i <= 35; i++ {
+		cands = append(cands, net.IPv4(223, 104, 77, byte(i)))
+	}
+	peerSym := NATInfo{
+		Type:       stun.NatSymmetric,
+		PublicAddr: addr("223.104.77.1", 13526),
+		PublicIPs:  cands,
+	}
+	my := NATInfo{Type: stun.NatPortRestrictedCone}
+	cfg := Config{SymmetricSpray: 1024, PredictionSockets: 1, SprayIPMax: 64}
+
+	for round := 0; round < 4; round++ {
+		spray := 0
+		for _, e := range planTargets(my, peerSym, cfg, round) {
+			if e.Kind == "spray" {
+				spray++
+			}
+		}
+		if spray == 0 {
+			t.Fatalf("round %d sprayed nothing", round)
+		}
+		if limit := hotIPsPerRound * cfg.SymmetricSpray; spray > limit {
+			t.Fatalf("round %d sprayed %d targets, want at most %d", round, spray, limit)
+		}
+	}
+}
+
+// Bounding the round is only acceptable if rotation still reaches every candidate:
+// a fixed window would strand whatever sits outside it forever.
+func TestHotWindowRotatesAcrossEveryCandidate(t *testing.T) {
+	cands := make([]net.IP, 0, 35)
+	for i := 1; i <= 35; i++ {
+		cands = append(cands, net.IPv4(223, 104, 77, byte(i)))
+	}
+	seen := map[string]int{}
+	for round := 0; round*hotIPsPerRound < 2*len(cands); round++ {
+		win := hotWindow(cands, round)
+		if len(win) != hotIPsPerRound {
+			t.Fatalf("round %d window holds %d, want %d", round, len(win), hotIPsPerRound)
+		}
+		for _, ip := range win {
+			seen[ip.String()]++
+		}
+	}
+	if len(seen) != len(cands) {
+		t.Fatalf("rotation reached %d of %d candidates", len(seen), len(cands))
+	}
+}
