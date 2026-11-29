@@ -364,12 +364,18 @@ func (c *Client) Detect() (*Detection, error) {
 	// only, so there may be nobody to answer from port+1 even on a full-cone
 	// network. The alternate loop below records whether server:port+1 ever
 	// answered and grades the cone subtype from that instead of guessing.
-	t3, _, _ := c.BindRequest(false, true)
+	// Use a bounded short timeout so a single-port server never stalls connect
+	// latency for multiple seconds before concurrent secondary probing runs.
+	t3Timeout := c.Timeout
+	if t3Timeout <= 0 || t3Timeout > 400*time.Millisecond {
+		t3Timeout = 400 * time.Millisecond
+	}
+	t3, _, _ := c.bindRequestWith(false, true, t3Timeout, 1)
 	if t3 != nil {
 		// Not port-filtered. Telling full cone from address-restricted cone
 		// needs a reply from a *second server address*, which a single-address
 		// deployment cannot produce.
-		t2, _, _ := c.BindRequest(true, false)
+		t2, _, _ := c.bindRequestWith(true, false, t3Timeout, 1)
 		if t2 != nil {
 			d.NATType = NatFullCone
 			d.FilterMeasured = true
@@ -381,14 +387,13 @@ func (c *Client) Detect() (*Detection, error) {
 	}
 
 	// Filtering is port-dependent: either port-restricted cone or symmetric.
-	// Ask the alternate destinations what they see. A cone NAT repeats the
-	// mapping it already made, a symmetric / CGNAT allocates a new one per
-	// destination. That per-destination address is exactly what the easy peer
-	// must aim at, so keep probing every alternate (within a budget) to publish
-	// the whole candidate set, not only the first one that answers. Any answer
-	// that differs from the primary mapping proves the NAT is destination-
-	// dependent, which is the correct trigger for the plant/spray strategy.
-	until := time.Now().Add(6 * time.Second)
+	// Probe every alternate destination concurrently on c.Conn so reachable STUN
+	// servers answer within one round trip instead of timing out sequentially
+	// behind closed server:port+1 or blocked public entries.
+	secTimeout := c.SecondaryTimeout
+	if secTimeout <= 0 {
+		secTimeout = 1200 * time.Millisecond
+	}
 	altAnswered := false
 	answered := false
 	differs := false
@@ -401,33 +406,31 @@ func (c *Client) Detect() (*Detection, error) {
 		observed = append(observed, mapped1.IP)
 	}
 	// Enumerate the whole configured STUN list in parallel (from ephemeral
-	// sockets) while the shared-socket classification runs below. This is what
-	// makes "configure many STUN servers" actually sample them all instead of
-	// the first few the sequential budget reaches.
+	// sockets) while the shared-socket classification runs concurrently.
 	altAddrs := c.secondaryAddrs()
 	obsDone := make(chan []net.IP, 1)
-	go func() { obsDone <- c.observeEgressIPs(altAddrs, 1200*time.Millisecond, 4*time.Second) }()
-	for _, sec := range altAddrs {
-		if time.Now().After(until) {
-			break
+	go func() {
+		per := secTimeout / 2
+		if per < 300*time.Millisecond {
+			per = secTimeout
 		}
-		fromServerAltPort := c.Server != nil && sec.IP != nil &&
-			sec.IP.Equal(c.Server.IP) && sec.Port == c.Server.Port+1
-		t4, err4 := c.secondaryProbe(sec, until)
-		if err4 != nil {
-			continue
-		}
-		m4, errM := t4.MappedAddress()
-		if errM != nil {
+		obsDone <- c.observeEgressIPs(altAddrs, per, secTimeout)
+	}()
+	results := c.ConcurrentBindAll(altAddrs, secTimeout)
+	for _, res := range results {
+		if res.Mapped == nil {
 			continue
 		}
 		answered = true
+		fromServerAltPort := c.Server != nil && res.Server != nil && res.Server.IP != nil &&
+			res.Server.IP.Equal(c.Server.IP) && res.Server.Port == c.Server.Port+1
 		if fromServerAltPort {
 			altAnswered = true
+			firstSec = res.Server.String()
+		} else if firstSec == "" && res.Server != nil {
+			firstSec = res.Server.String()
 		}
-		if firstSec == "" {
-			firstSec = sec.String()
-		}
+		m4 := res.Mapped
 		if m4.IP != nil && !seen[m4.IP.String()] {
 			seen[m4.IP.String()] = true
 			observed = append(observed, m4.IP)
@@ -447,12 +450,16 @@ func (c *Client) Detect() (*Detection, error) {
 			observed = append(observed, ip)
 		}
 	}
-	d.ObservedIPs = observed
+	d.ObservedIPs = prioritizeObservedIPs(mapped1.IP, observed)
+	localPort := 0
+	if localUDP != nil {
+		localPort = localUDP.Port
+	}
 	if differs {
 		d.NATType = NatSymmetric
 		d.Secondary = firstSec
 		d.PortDelta = delta
-		d.applyPattern(c.measurePattern())
+		d.applyPattern(c.measurePatternWithPrimary(localPort, mapped1.Port))
 		return d, nil
 	}
 	if answered {
@@ -476,6 +483,38 @@ func (c *Client) Detect() (*Detection, error) {
 	// makes a symmetric NAT get the wrong punching plan: report the ambiguity
 	// and let the strategy probe for both.
 	d.NATType = NatUnmeasurable
-	d.applyPattern(c.measurePattern())
+	d.applyPattern(c.measurePatternWithPrimary(localPort, mapped1.Port))
 	return d, nil
+}
+
+// prioritizeObservedIPs keeps primary first and orders candidates in the same
+// /16 prefix ahead of distant/outlier addresses (such as cross-border STUN
+// paths), so rotating-window spray probes the peer's main carrier block first.
+func prioritizeObservedIPs(primary net.IP, ips []net.IP) []net.IP {
+	if len(ips) <= 2 || primary == nil {
+		return ips
+	}
+	p4 := primary.To4()
+	if p4 == nil {
+		return ips
+	}
+	p16 := u32(p4) & 0xFFFF0000
+	same := make([]net.IP, 0, len(ips))
+	other := make([]net.IP, 0, len(ips))
+	for _, ip := range ips {
+		ip4 := ip.To4()
+		if ip4 != nil && ip4.Equal(p4) {
+			continue
+		}
+		if ip4 != nil && (u32(ip4)&0xFFFF0000) == p16 {
+			same = append(same, ip)
+		} else {
+			other = append(other, ip)
+		}
+	}
+	out := make([]net.IP, 0, len(ips))
+	out = append(out, p4)
+	out = append(out, same...)
+	out = append(out, other...)
+	return out
 }

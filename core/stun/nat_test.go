@@ -458,4 +458,46 @@ func TestAnalyzeAllocationPatterns(t *testing.T) {
 			t.Fatalf("expected PBA block 45000..45075, got %d..%d", pat.BlockMin, pat.BlockMax)
 		}
 	})
+
+	t.Run("seeded primary port avoids port collision on block and step", func(t *testing.T) {
+		base := findFreePortBlock(t, 24200, 4)
+		// Hold base+0 just like Session's primary socket holds StepProbePort.
+		primary, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: base})
+		if err != nil {
+			t.Fatalf("hold base port: %v", err)
+		}
+		defer primary.Close()
+
+		srv := startDynamicSTUN(t, func(srcPort int) int {
+			if srcPort < base || srcPort >= base+4 {
+				// Ephemeral fallback would map far outside the PBA block!
+				return 61000
+			}
+			return 46000 + (srcPort-base)*16
+		})
+		pat := analyzeWithSeed(srv, base, 4, 300*time.Millisecond, base, 46000)
+		if pat.PortStep != 16 {
+			t.Fatalf("expected PortStep 16, got %+v", pat)
+		}
+		if pat.BlockMin != 46000 || pat.BlockMax != 46048 {
+			t.Fatalf("expected PBA block 46000..46048, got %d..%d", pat.BlockMin, pat.BlockMax)
+		}
+	})
+}
+
+func TestDetectPrioritizesSameCarrierObservedIPs(t *testing.T) {
+	primary := newFakeResponderMapped(t, "223.104.68.10", 43000)
+	outlier := newFakeResponderMapped(t, "198.51.100.99", 43000)
+	sameNet := newFakeResponderMapped(t, "223.104.77.20", 43000)
+
+	det := detectAgainst(t, primary, []string{outlier.hostPort(), sameNet.hostPort()})
+	if len(det.ObservedIPs) < 3 {
+		t.Fatalf("expected at least 3 observed IPs, got %v", det.ObservedIPs)
+	}
+	if !det.ObservedIPs[0].Equal(net.ParseIP("223.104.68.10")) {
+		t.Fatalf("index 0 must be primary IP, got %v", det.ObservedIPs[0])
+	}
+	if !det.ObservedIPs[1].Equal(net.ParseIP("223.104.77.20")) {
+		t.Fatalf("same /16 IP should precede outlier, got %v", det.ObservedIPs)
+	}
 }
