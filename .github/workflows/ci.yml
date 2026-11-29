@@ -7,7 +7,7 @@ name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [master, android-client]
   pull_request:
 
 jobs:
@@ -45,3 +45,51 @@ jobs:
           GOOS: android
           GOARCH: arm64
         run: go build ./sdk
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.5"
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: install Android NDK and build tools
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMGR=$(find "$SDK/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+
+      - name: build p2p.aar with gomobile
+        run: |
+          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          export ANDROID_NDK_HOME="$NDK_DIR"
+          go install golang.org/x/mobile/cmd/gomobile
+          go install golang.org/x/mobile/cmd/gobind
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          mkdir -p android android-demo/app/libs
+          gomobile bind -target=android -androidapi 21 -o android/p2p.aar ./sdk
+          cp android/p2p.aar android-demo/app/libs/p2p.aar
+
+      - name: build Android APK (assembleDebug)
+        working-directory: android-demo
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2p-android-debug-apk
+          path: android-demo/app/build/outputs/apk/debug/*.apk

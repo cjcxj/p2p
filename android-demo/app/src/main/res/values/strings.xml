@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 界面文字已随 Compose 代码就近书写，这里只留应用名给清单用。 -->
-    <string name="app_name">P2P 组网 Demo</string>
+    <string name="app_name">P2P 组网</string>
 </resources>

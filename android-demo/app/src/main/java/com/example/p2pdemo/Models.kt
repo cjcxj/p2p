@@ -14,6 +14,11 @@ data class ConnConfig(
     val authUser: String = "",
     val authSecret: String = "",
     val stunList: String = "",
+    val tls: Boolean = false,
+    val tlsServerName: String = "",
+    val tlsInsecureSkipVerify: Boolean = false,
+    val escalateAfterMs: Int = 2000,
+    val autoReconnectOnNetworkChange: Boolean = true,
     val debug: Boolean = true,
     val plaintext: Boolean = false,
     val legacyMesh: Boolean = false,
@@ -32,6 +37,9 @@ data class ConnConfig(
         cfg.setToken(token)
         cfg.setAuthUser(authUser)
         cfg.setAuthSecret(authSecret)
+        cfg.setTLS(tls)
+        cfg.setTLSServerName(tlsServerName)
+        cfg.setTLSInsecureSkipVerify(tlsInsecureSkipVerify)
         cfg.setPortPrediction(true)
         cfg.setEnableLAN(true)
         // gomobile binds Config as a zero-valued struct, not Defaults(): every
@@ -43,6 +51,9 @@ data class ConnConfig(
         // Same reason: a zero-valued Config means IPv6 is off unless asked for.
         // On carriers with real IPv6 this is the path that skips the CGNAT entirely.
         cfg.setEnableIPv6(true)
+        cfg.setTimeoutSec(15L)
+        cfg.setProbeIntervalMs(200L)
+        cfg.setPunchTimeoutMs(4000L)
         // Hard-symmetric birthday attack. The phone is the CGNAT (hard) side:
         // a contiguous local block lets it PLANT one mapping per socket at the
         // peer's advertised port, so the cone peer's wide random SPRAY has
@@ -54,13 +65,30 @@ data class ConnConfig(
         cfg.setPredictionSockets(128L)
         cfg.setPeerPortOffset(20L)
         cfg.setSymmetricSpray(1024L)
+        cfg.setSprayIPMax(64L)
         cfg.setPunchPPS(1500L)
+        cfg.setEscalateAfterMs(escalateAfterMs.coerceIn(500, 30_000).toLong())
         cfg.setDebug(debug)
         cfg.setPlaintext(plaintext)
         cfg.setLegacyMesh(legacyMesh)
         return cfg
     }
 }
+
+/** 已保存的房间预设，方便在本地测试与云端环境间一键切换。 */
+data class ConnProfile(
+    val id: String,
+    val name: String,
+    val config: ConnConfig,
+)
+
+/** 纯会话/数据面消息记录（即使不开虚拟网卡也可以验证连通）。 */
+data class PeerMessage(
+    val at: Long,
+    val peerLabel: String,
+    val text: String,
+    val outgoing: Boolean,
+)
 
 /** 会话阶段：UI 只显示这五种，SDK 的字符串状态在控制器里翻译。 */
 enum class SessionPhase { Idle, Connecting, Connected, Closed, Failed }
@@ -119,11 +147,14 @@ data class MeshUiState(
     val localIp: String = "",
     val subnet: String = "",
     val natType: String = "",
+    val networkLabel: String = "检测中",
+    val wakeLockHeld: Boolean = false,
     val peers: List<PeerRow> = emptyList(),
     val tunnel: TunnelPhase = TunnelPhase.Off,
     val tunName: String = "",
     val error: String = "",
     val config: ConnConfig = ConnConfig(),
+    val profiles: List<ConnProfile> = emptyList(),
     val targetIp: String = "",
     val test: TestRun = TestRun(),
 ) {
