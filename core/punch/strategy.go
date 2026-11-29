@@ -97,6 +97,15 @@ type NATInfo struct {
 	// the same-LAN shortcut exact on non-/24 links instead of guessing the mask
 	// from the third octet.
 	PrivateCIDRs []*net.IPNet
+	// VirtualCIDR is the room's own virtual subnet, set on our own side only.
+	// Addresses inside it are mesh addresses, never a physical underlay: a peer
+	// with its tunnel up answers WireGuard frames back at us *through our own
+	// TUN*, so the packet appears to come from the peer's virtual IP. Accepting
+	// that as a LAN path pins the route -- tiers only ever upgrade -- to
+	// something that dies the moment the peer closes its adapter, which is the
+	// "connected but unreachable" shape. Field name is deliberately not
+	// `LANCIDRs`: these are the opposite of a link.
+	VirtualCIDR *net.IPNet
 }
 
 // CandidateIPs returns every public IPv4 address the peer might be reached at:
@@ -356,6 +365,12 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 		seenLAN := map[string]bool{}
 		for _, pa := range peerPrivs {
 			if pa == nil || pa.IP == nil || seenLAN[pa.String()] {
+				continue
+			}
+			if isMeshAddress(my, pa.IP) {
+				// A peer running an older build still announces its own virtual
+				// address as a LAN interface. Probing it would send punch traffic
+				// into our own TUN, so drop it here as well as in the classifier.
 				continue
 			}
 			for _, ma := range myPrivs {
@@ -688,8 +703,20 @@ func maxPlannedTier(eps []Endpoint) routeTier {
 	return best
 }
 
+// isMeshAddress reports whether a UDP source lives inside our own room subnet.
+// The physical underlay can never deliver such a packet: it arrives only when the
+// peer's WireGuard frames are routed back out through our own TUN. So it is not
+// evidence of a path, and classifying it as one is how a route gets pinned to a
+// link that exists only while the peer's adapter is up.
+func isMeshAddress(my NATInfo, ip net.IP) bool {
+	return my.VirtualCIDR != nil && ip != nil && my.VirtualCIDR.Contains(ip)
+}
+
 func classifyPacketTier(my, peer NATInfo, cfg Config, ua *net.UDPAddr, sockIdx int) routeTier {
 	if ua == nil {
+		return tierNone
+	}
+	if isMeshAddress(my, ua.IP) {
 		return tierNone
 	}
 	if sockIdx == -1 || (ua.IP != nil && ua.IP.To4() == nil) {

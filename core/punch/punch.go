@@ -1046,6 +1046,13 @@ func (ps *peer) note(p *Punch, ua *net.UDPAddr, sockIdx int, sampleRTT time.Dura
 	if ua == nil {
 		return first, false
 	}
+	if isMeshAddress(p.My, ua.IP) {
+		// Never adopt a source from inside our own room subnet. It is an echo of
+		// traffic our TUN already sent, so aiming the data path at it means
+		// writing into the tunnel that produced it -- and the "tiers only upgrade"
+		// rule below would then keep that dead route for the rest of the session.
+		return first, false
+	}
 	newTier := classifyPacketTier(p.My, ps.info, p.Config, ua, sockIdx)
 	// A route never downgrades. Once a LAN or gateway-mapped path is confirmed, a
 	// straggler on the public mapping must not become the data path again.

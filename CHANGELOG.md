@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.33 (2026-11-29)
+- **虚拟 IP 不再被当成局域网地址**（真机回归时挖出来的 bug，现场证据是蜂窝端一行 `peer 49faf754: <- ack from 10.9.0.1:59368 -> punched[lan] (socket 0, rtt=76ms)`，而 `10.9.0.1` 正是**它自己的虚拟 IP**）。机理：`stun.enumerateLocalAddrs` 遍历所有 up 且非 loopback 的接口，只看"是不是回环/链路本地"，**不排除隧道接口、也不认识房间子网**；于是开着 VPN 的节点会把自己的 `tun0` 地址连同 `10.9.0.0/24` 一起当作"局域网私有地址/子网"通告出去。对端收到自己 TUN 弹回来的包时源地址就落在那个网段里，`classifyPacketTier` 于是判成 `tierLAN`——而路径分级**只升不降**，这条"LAN"会在对端收起网卡之后仍然占着路由，表现成"连上了但不通"，且无法自愈。修法三层：① `NATInfo.VirtualCIDR`（SDK 用 `s.ipnet` 填），`classifyPacketTier` 对落在自家子网内的源直接返回 `tierNone`；② `peer.note()` 明确拒绝采纳这种源，避免它把端点改成 TUN 里回环的地址；③ 通告侧与规划侧都过滤——`buildCandidate` 不再把子网内地址/网段写进 `extra_private_addrs`/`private_cidrs`（新节点根本不播这个信息），`planTargets` 的 LAN 腿跳过落在自家子网的对端地址（防**旧版对端**仍然这么通告，那种包发出去就是写进产生它的 TUN）。回归 `TestMeshEchoIsNotALanePath`、`TestPlanTargetsSkipMeshLanLeg`、`TestCandidateNeverAnnouncesMeshAddresses`；对照实验把 `isMeshAddress` 改成恒 false，第一条立刻 FAIL（`classified as public`——即该包被采纳为真路径），恢复后全绿。全量 `go test ./...` exit 0（11 包）。
+
+
 ## v0.32 (2026-11-29)
 房间成员一致性的四条不变式 + 一个可重复跑的端到端检查。设计取向参照 `D:\SRC\rust\EasyTier`（子代理逐文件读过的结论：身份分两层、服务端按 identity upsert + epoch 淘汰、VIP 记在成员上不记在连接上）。
 

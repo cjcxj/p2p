@@ -63,6 +63,65 @@ func TestRouteTierNeverDowngrades(t *testing.T) {
 	}
 }
 
+// The room's own subnet is not a link. A peer with its tunnel up answers WireGuard
+// frames back at us through our own TUN, so the packet appears to come from the
+// peer's virtual address. Adopting that as a LAN path pins the route at the top
+// tier, and the never-downgrade rule keeps it there after the peer closes its
+// adapter -- the exact "connected but unreachable" shape. Field evidence:
+// "<- ack from 10.9.0.1 -> punched[lan]" where 10.9.0.1 was our own address.
+func TestMeshEchoIsNotALanePath(t *testing.T) {
+	p, ps, _, _, peerPub := lanFixture()
+	mesh := &net.IPNet{IP: net.ParseIP("10.9.0.0").To4(), Mask: net.CIDRMask(24, 32)}
+	p.My.VirtualCIDR = mesh
+	meshSrc := &net.UDPAddr{IP: net.ParseIP("10.9.0.2").To4(), Port: 59368}
+	// A peer from an older build announces its virtual address as a LAN interface.
+	ps.info.PrivateAddr = meshSrc
+	ps.info.PrivateCIDRs = append(ps.info.PrivateCIDRs, mesh)
+
+	if got := classifyPacketTier(p.My, ps.info, p.Config, meshSrc, 0); got != tierNone {
+		t.Fatalf("a source inside our own room subnet classified as %s, want no tier at all", got)
+	}
+
+	ps.note(p, peerPub, 0, 0)
+	if ps.tier != tierPublic {
+		t.Fatalf("fixture did not start on the public path: %s", ps.tier)
+	}
+	ps.note(p, meshSrc, 0, 0)
+	if ps.endpoint.String() != peerPub.String() || ps.tier != tierPublic {
+		t.Fatalf("the mesh echo took over the route: endpoint %s tier %s", ps.endpoint, ps.tier)
+	}
+}
+
+// The same rule on the planning side: no LAN target may point into our own
+// subnet, because those probes would be written into the very tunnel that
+// produced the address.
+func TestPlanTargetsSkipMeshLanLeg(t *testing.T) {
+	lan := &net.IPNet{IP: net.ParseIP("192.168.1.0").To4(), Mask: net.CIDRMask(24, 32)}
+	mesh := &net.IPNet{IP: net.ParseIP("10.9.0.0").To4(), Mask: net.CIDRMask(24, 32)}
+	my := NATInfo{
+		Type:         stun.NatPortRestrictedCone,
+		PrivateAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.1.10").To4(), Port: 30000},
+		PrivateCIDRs: []*net.IPNet{lan},
+		VirtualCIDR:  mesh,
+	}
+	peer := NATInfo{
+		Type:              stun.NatPortRestrictedCone,
+		PublicAddr:        &net.UDPAddr{IP: net.ParseIP("1.2.3.4").To4(), Port: 40000},
+		PrivateAddr:       &net.UDPAddr{IP: net.ParseIP("10.9.0.31").To4(), Port: 30000},
+		ExtraPrivateAddrs: []*net.UDPAddr{{IP: net.ParseIP("192.168.1.31").To4(), Port: 30000}},
+		PrivateCIDRs:      []*net.IPNet{lan, mesh},
+	}
+	var targets []string
+	for _, e := range planTargets(my, peer, Config{EnableLAN: true}, 0) {
+		if e.Kind == "lan" {
+			targets = append(targets, e.Addr.String())
+		}
+	}
+	if len(targets) != 1 || targets[0] != "192.168.1.31:30000" {
+		t.Fatalf("LAN targets = %v, want only the real LAN address (no probe into our own TUN)", targets)
+	}
+}
+
 // This is the rule that keeps a stale endpoint from looking alive for ever: only
 // traffic that needs a working path in both directions may refresh the idle
 // clock. Our keepalives are PktAck, so a healthy peer still renews it.

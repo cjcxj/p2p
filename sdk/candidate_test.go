@@ -348,6 +348,48 @@ func TestOnSTUNDeliversOnlyThePendingAnswer(t *testing.T) {
 	s.onSTUN(nil)
 }
 
+// A node whose tunnel is up has the room's virtual address on an interface, and
+// enumerateLocalAddrs cannot tell that apart from a real LAN adapter. Announcing
+// it makes the peer classify the echo of its own tunnelled traffic as a same-link
+// path -- a route that dies when the adapter closes and that tiers never
+// downgrade out of. So the mesh subnet and the VIP must never leave this host as
+// "private".
+func TestCandidateNeverAnnouncesMeshAddresses(t *testing.T) {
+	_, roomNet, err := net.ParseCIDR("10.9.0.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	det := &stun.Detection{
+		NATType:    stun.NatPortRestrictedCone,
+		MappedAddr: &net.UDPAddr{IP: net.ParseIP("203.0.113.44"), Port: 59804},
+		LocalAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.1.45"), Port: 30000},
+		LocalCIDRs: []string{"192.168.1.45/24", "10.9.0.7/24"},
+		LocalAddrs: []*net.UDPAddr{
+			{IP: net.ParseIP("192.168.1.45"), Port: 30000},
+			{IP: net.ParseIP("10.9.0.7"), Port: 30000},
+		},
+	}
+	s := &Session{det: det, ipnet: roomNet}
+	c := s.buildCandidate()
+
+	for _, cidr := range c.PrivateCIDRs {
+		if ip, _, err := net.ParseCIDR(cidr); err == nil && roomNet.Contains(ip) {
+			t.Fatalf("announced the room subnet as a LAN: %v", c.PrivateCIDRs)
+		}
+	}
+	if len(c.PrivateCIDRs) != 1 || c.PrivateCIDRs[0] != "192.168.1.45/24" {
+		t.Fatalf("PrivateCIDRs = %v, want only the real link", c.PrivateCIDRs)
+	}
+	for _, a := range c.ExtraPrivateAddrs {
+		if roomNet.Contains(net.ParseIP(a)) {
+			t.Fatalf("announced the virtual address as a LAN interface: %v", c.ExtraPrivateAddrs)
+		}
+	}
+	if len(c.ExtraPrivateAddrs) != 0 {
+		t.Fatalf("ExtraPrivateAddrs = %v, want empty once the VIP is filtered out", c.ExtraPrivateAddrs)
+	}
+}
+
 func TestMergeCSVDedupesServerSTUNList(t *testing.T) {
 	if got := mergeCSV("a:3478,b:3478", []string{"b:3478", " c:3478 ", ""}); got != "a:3478,b:3478,c:3478" {
 		t.Fatalf("merge produced %q", got)

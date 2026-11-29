@@ -762,11 +762,20 @@ func (s *Session) run(room string) {
 	my.UPnPAddr = det.UPnPAddr
 	my.IPv6Addr = det.IPv6Addr
 	my.PrivateCIDRs = parseCIDRs(det.LocalCIDRs)
+	// The room's own subnet decides which of our addresses are mesh addresses
+	// rather than physical ones. A node with its tunnel up has the virtual address
+	// on an interface, and enumerateLocalAddrs cannot tell that apart -- without
+	// this filter our own VIP would be announced as a "LAN address" and a peer
+	// answering through its TUN would be classified as a LAN path.
 	for _, a := range det.LocalAddrs {
-		if a != nil && (det.LocalAddr == nil || !a.IP.Equal(det.LocalAddr.IP)) {
+		if a == nil || insideNet(s.ipnet, a.IP) {
+			continue
+		}
+		if det.LocalAddr == nil || !a.IP.Equal(det.LocalAddr.IP) {
 			my.ExtraPrivateAddrs = append(my.ExtraPrivateAddrs, a)
 		}
 	}
+	my.VirtualCIDR = s.ipnet
 
 	ph := punch.New(s.conn, s.id, my, punch.Config{
 		PortPrediction:    s.cfg.PortPrediction,
@@ -1541,7 +1550,15 @@ func (s *Session) buildCandidate() *protocol.Candidate {
 			c.IPv6Addr = det.IPv6Addr.String()
 		}
 		if len(det.LocalCIDRs) > 0 {
-			c.PrivateCIDRs = det.LocalCIDRs
+			// Never announce the mesh subnet or the virtual address as a LAN: a peer
+			// that reads them as physical would classify traffic coming back through
+			// our own TUN as a same-link path.
+			for _, cidr := range det.LocalCIDRs {
+				if ip, _, err := net.ParseCIDR(cidr); err == nil && insideNet(s.ipnet, ip) {
+					continue
+				}
+				c.PrivateCIDRs = append(c.PrivateCIDRs, cidr)
+			}
 		}
 		// Allocator behaviour is only worth announcing when it was measured.
 		c.PortPreserve = det.PortPreserve
@@ -1552,6 +1569,9 @@ func (s *Session) buildCandidate() *protocol.Candidate {
 		// travels in PrivateAddr; the rest are the extra interfaces.
 		for _, a := range det.LocalAddrs {
 			if a == nil || (det.LocalAddr != nil && a.IP.Equal(det.LocalAddr.IP)) {
+				continue
+			}
+			if insideNet(s.ipnet, a.IP) {
 				continue
 			}
 			c.ExtraPrivateAddrs = append(c.ExtraPrivateAddrs, a.String())
@@ -1636,6 +1656,16 @@ func parseCIDRs(list []string) []*net.IPNet {
 		}
 	}
 	return out
+}
+
+// insideNet reports whether an address belongs to the given subnet. It exists to
+// keep the room's virtual addresses out of the physical-address announcements:
+// enumerateLocalAddrs sees the tunnel adapter as just another interface, and a
+// peer that reads a mesh VIP as a LAN address would classify the echo of its own
+// tunnelled traffic as a same-link path -- a route that dies when the adapter
+// closes, and tiers never go down.
+func insideNet(n *net.IPNet, ip net.IP) bool {
+	return n != nil && ip != nil && n.Contains(ip)
 }
 
 // splitCandidateAddr separates a candidate public address ("ip:port" optionally
