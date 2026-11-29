@@ -40,25 +40,34 @@ class MeshSessionService : Service() {
                 meshController(this).disconnect()
                 releaseWakeLock()
                 stopSelf()
+                return START_NOT_STICKY
             }
             ACTION_UPDATE_STATUS -> {
                 // 前台通知已在 bringUpForeground 中用最新 state 刷新。
                 if (!meshController(this).state.value.hasSession) {
                     releaseWakeLock()
                     stopSelf()
+                    return START_NOT_STICKY
                 }
             }
             ACTION_START_SESSION -> {
                 acquireWakeLock()
             }
             else -> {
-                if (!meshController(this).state.value.hasSession) {
+                // 系统把服务拉起来时 intent 是 null（进程被杀后的重启）。用户没有说要
+                // 离开，就把会话接回来：会话属于服务，不该跟 Activity 或进程的生死走。
+                val ctl = meshController(this)
+                if (!ctl.state.value.hasSession && Prefs.sessionWanted(this)) {
+                    log("进程被系统回收后按上次状态恢复会话")
+                    ctl.startAll()
+                } else if (!ctl.state.value.hasSession) {
                     releaseWakeLock()
                     stopSelf()
+                    return START_NOT_STICKY
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {

@@ -25,6 +25,7 @@ object Prefs {
     private const val KEY_PLAINTEXT = "plaintext"
     private const val KEY_TARGET = "target_ip"
     private const val KEY_DEVICE_ID = "device_id"
+    private const val KEY_SESSION_WANTED = "session_wanted"
     private const val KEY_PROFILES = "profiles_json"
 
     /**
@@ -38,6 +39,20 @@ object Prefs {
         val fresh = UUID.randomUUID().toString()
         p.edit().putString(KEY_DEVICE_ID, fresh).apply()
         return fresh
+    }
+
+    /**
+     * 用户是否"应当在房间里"。只有主动接入/离开才改它，进程被系统杀掉不会改——
+     * 会话保活服务重启时据此自动把会话接回来（这就是"一切后台就显示已离开"的正解：
+     * 会话不该跟着 Activity 或进程的生死走）。
+     */
+    fun sessionWanted(context: Context): Boolean =
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SESSION_WANTED, false)
+
+    fun setSessionWanted(context: Context, wanted: Boolean) {
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_SESSION_WANTED, wanted).apply()
     }
 
     fun load(context: Context): ConnConfig {

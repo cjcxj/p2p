@@ -154,6 +154,7 @@ class MeshController(context: Context) {
     }
 
     fun disconnect() {
+        Prefs.setSessionWanted(appContext, false)
         networkReconnectJob?.cancel()
         networkReconnectJob = null
         scope.launch {
@@ -404,6 +405,8 @@ class MeshController(context: Context) {
                         natType = nat,
                     )
                 }
+                // 会话归服务管：进程被杀后服务重启会据此自动恢复，不再等用户点。
+                Prefs.setSessionWanted(appContext, true)
                 log(LogKind.Info, "已接入房间 ${cfg.room}：本机 $vip，NAT $nat")
                 startEcho()
                 snapshot()
@@ -676,6 +679,9 @@ class MeshController(context: Context) {
     }
 
     private fun log(kind: LogKind, text: String) {
+        // 同步写一份到 logcat：现场问题（后台回来重连）不该只能靠用户点日志页复述，
+        // Go 侧只把自己的行写 GoLog，app 的流程行原先哪儿都留不下。
+        android.util.Log.i("MeshCtl", "$kind $text")
         _logs.update { lines ->
             (lines + LogLine(System.currentTimeMillis(), kind, text)).takeLast(MAX_LOGS)
         }

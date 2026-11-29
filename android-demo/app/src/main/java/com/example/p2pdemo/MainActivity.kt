@@ -47,6 +47,11 @@ class MainActivity : ComponentActivity() {
         askNotificationPermission()
         val controller = meshController(this)
         handleIncomingIntent(intent, controller)
+        // 用户上次是在房间里的（进程被系统回收/被升级杀掉），打开 app 就把会话接回来，
+        // 不要让他看到"已离开"再手动点一次——会话属于服务，不属于这一次打开。
+        if (Prefs.sessionWanted(this) && !controller.state.value.hasSession) {
+            controller.startAll()
+        }
         setContent {
             MeshTheme {
                 MainScreen(controller = controller, requestVpn = { requestVpn(controller) })
