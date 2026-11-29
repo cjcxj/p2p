@@ -434,8 +434,9 @@ func (s *Session) Connect(room string) error {
 	return nil
 }
 
-// SendToIP routes a payload to a virtual address, possibly via intermediate
-// nodes.
+// SendToIP sends a payload to a virtual address over its direct link. There is
+// no relay and no intermediate node: if this session has not punched a path to
+// that peer the call fails with mesh.ErrNoDirectPath.
 func (s *Session) SendToIP(dstIP string, data []byte) error {
 	ip := net.ParseIP(dstIP)
 	if ip == nil {
@@ -444,7 +445,7 @@ func (s *Session) SendToIP(dstIP string, data []byte) error {
 	return s.sendToMesh(ip, data)
 }
 
-// Broadcast sends a payload to every node in the room.
+// Broadcast sends a payload to every peer this node has a direct link to.
 func (s *Session) Broadcast(data []byte) error {
 	s.mu.Lock()
 	m := s.mesh
@@ -1137,7 +1138,6 @@ func (s *Session) syncMembers(list []protocol.MemberInfo) {
 		seen[mi.PeerID] = true
 		ip := net.ParseIP(mi.VirtualIP)
 		s.mu.Lock()
-		meshNode := s.mesh
 		r, ok := s.peers[mi.PeerID]
 		if !ok {
 			r = &remote{}
@@ -1150,9 +1150,6 @@ func (s *Session) syncMembers(list []protocol.MemberInfo) {
 			r.vip = ip
 		}
 		s.mu.Unlock()
-		if meshNode != nil && ip != nil {
-			meshNode.AddKnownIP(ip)
-		}
 		if !ok {
 			s.onNewPeer(mi.PeerID)
 		}
@@ -1218,10 +1215,8 @@ func (s *Session) onPeerCandidate(m protocol.Message, restart bool) {
 		s.peers[sender] = r
 	}
 	r.id = senderID
-	var vipIP net.IP
 	if ip := net.ParseIP(c.VirtualIP); ip != nil {
 		r.vip = ip
-		vipIP = ip
 	}
 	if key != nil {
 		r.key = key
@@ -1254,12 +1249,8 @@ func (s *Session) onPeerCandidate(m protocol.Message, restart bool) {
 	// better endpoint -- or a fresh key after a rejoin -- than the one the tunnel
 	// is using.
 	tp, stalePub, needTunnel := s.tunnelPeer(sender, r)
-	meshNode := s.mesh
 	ph := s.ph
 	s.mu.Unlock()
-	if meshNode != nil && vipIP != nil {
-		meshNode.AddKnownIP(vipIP)
-	}
 	s.tunMu.Lock()
 	if restarted {
 		s.dropTunnelPeerLocked(appliedPub)
@@ -1364,9 +1355,6 @@ func (s *Session) onPeerLeave(idStr string) {
 	vip := ""
 	if vipIP != nil {
 		vip = vipIP.String()
-		if meshNode != nil {
-			meshNode.RemoveKnownIP(vipIP)
-		}
 	}
 	if ph != nil {
 		if id, err := protocol.ParsePeerID(idStr); err == nil {

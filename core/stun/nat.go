@@ -316,7 +316,7 @@ func (c *Client) Detect() (*Detection, error) {
 
 	// Test III: ask the server to answer from its port+1. A reply proves the
 	// NAT does not filter by source port. Silence proves nothing on its own:
-	// a combined signaling+STUN+relay server usually listens on one UDP port
+	// a combined signaling+STUN server usually listens on one UDP port
 	// only, so there may be nobody to answer from port+1 even on a full-cone
 	// network. The alternate loop below records whether server:port+1 ever
 	// answered and grades the cone subtype from that instead of guessing.

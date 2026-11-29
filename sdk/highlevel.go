@@ -68,12 +68,14 @@ func (h *HighLevel) SendTo(peerID string, data []byte) error {
 	return h.sess.Send(peerID, data)
 }
 
-// SendToIP sends data to a virtual IP (auto multi-hop).
+// SendToIP sends data to a virtual IP. The peer must have a direct path; this
+// plane does not carry traffic through an intermediate node, so an unpunched
+// destination returns mesh.ErrNoDirectPath.
 func (h *HighLevel) SendToIP(ip string, data []byte) error {
 	return h.sess.SendToIP(ip, data)
 }
 
-// Broadcast sends data to every peer in the network.
+// Broadcast sends data to every peer this node has a direct link to.
 func (h *HighLevel) Broadcast(data []byte) error {
 	return h.sess.Broadcast(data)
 }

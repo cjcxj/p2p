@@ -138,7 +138,9 @@ func (l *L7) Subscribe(topic string, handler func(peerID string, data []byte)) {
 	l.mu.Unlock()
 }
 
-// Publish broadcasts a message to every node subscribed to topic.
+// Publish broadcasts a message to every directly linked node subscribed to
+// topic. Peers this node has not punched are not reached: there is no relay and
+// no intermediate node on this plane.
 func (l *L7) Publish(topic string, data []byte) error {
 	if len(topic) > 65535 {
 		return errors.New("l7: topic too long")

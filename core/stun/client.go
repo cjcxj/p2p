@@ -269,7 +269,7 @@ func (c *Client) secondaryProbe(addr *net.UDPAddr, until time.Time) (*Message, e
 // secondaryAddrs lists the alternate destinations to probe: the operator's own
 // server one port above the primary, then the configured or built-in public
 // STUN servers. A single-port deployment -- which is what a combined
-// signaling+STUN+relay server normally is -- answers on the primary port only,
+// signaling+STUN server normally is -- answers on the primary port only,
 // so the public ones are what make symmetric detection work at all.
 func (c *Client) secondaryAddrs() []*net.UDPAddr {
 	list := c.Secondaries

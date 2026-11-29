@@ -13,7 +13,7 @@
 | ICE 择优与只升不降 | 按 `LAN > IPv6 > UPnP > Public` 严格分级；低档先通后在升级窗口内继续探测高档候选，命中且稳定即平滑切换，延迟低档回包永不降级 |
 | NAT3 ↔ NAT4 穿透 | 支持端口步长（`PortStep`）、端口保持（`PortPreserve`）、BRAS 端口块对齐（`PBA`）、`256` 错峰保活锚点池（`plant`）、**CGNAT 出口块（`CoveringPool`）通告** + 无放回加权生日喷射（热 IP 满窗口，冷 IP 保底 `128`/轮）+ 误判超时自动双端升级 |
 | WireGuard 数据面 | 打洞成功后在同一个已打洞 UDP socket 上运行 WireGuard（单包分流发现帧与 WG 帧），支持 IPv4/IPv6 端点与握手包缓存重放 |
-| 多跳网状与虚拟网 | 服务器按房间从 `--network`（默认 `10.9.0.0/24`）分配虚拟 IP，支持 OS TUN 虚拟网卡、子网广播仿真与（旧桥接模式）多跳转发 |
+| 虚拟网 | 服务器按房间从 `--network`（默认 `10.9.0.0/24`）分配虚拟 IP，经 OS TUN 网卡 / Android VpnService 接入。**全系统只有一种可达方式：两台节点自己打洞成功**。既无中继，也不借中间节点转发——消息 API 平面（`SendToIP`/`Broadcast`）同样只走直达链路，没打通就返回 `mesh.ErrNoDirectPath`；隧道只为已直连的 peer 装 `/32` 路由。打不通的链路就是不存在的 |
 | 双向鉴权与加密 | HMAC-SHA256 挑战-应答（`--secret` / `--users`）、可选信令 TLS（`--tls`）、数据面 WireGuard（及传统模式 X25519 + ChaCha20-Poly1305 AEAD） |
 
 ## 目录结构

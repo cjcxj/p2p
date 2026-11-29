@@ -1,10 +1,14 @@
-// Package mesh implements the virtual-network layer on top of the punch
-// engine's direct links: virtual addresses, flooding-based multi-hop routing,
-// broadcast/multicast emulation, and loop-free forwarding.
+// Package mesh is the message plane that sits on top of the punch engine's
+// direct links: it maps virtual addresses to the link that reaches them and
+// emulates subnet broadcast/multicast by fanning a frame out to every direct
+// link.
 //
-// Frames are flooded when no direct link to the destination is known, with a
-// hop limit and a per-origin packet id for deduplication, so any connected
-// topology routes correctly.
+// It does not forward traffic for anyone else. A frame whose destination is not
+// this node is dropped, and a unicast to a peer we have not punched directly
+// fails with ErrNoDirectPath instead of flooding the room. So a node is
+// reachable through this plane exactly when it is reachable directly -- there is
+// no routing through an intermediate node, and no loop-avoidance machinery to
+// keep.
 package mesh
 
 import (
@@ -15,6 +19,11 @@ import (
 
 	"p2p/core/protocol"
 )
+
+// ErrNoDirectPath reports that no direct link reaches the destination. Since
+// this plane never relays, that is final: the caller must punch the peer or the
+// send cannot happen.
+var ErrNoDirectPath = errors.New("mesh: no direct path to destination")
 
 // Magic marks every mesh frame carried inside a punch data packet.
 const Magic = 0x4D53484D // "MSHM"
@@ -27,7 +36,9 @@ const (
 	flagBroadcast uint8 = 0x01
 )
 
-// MaxTTL bounds the number of hops a frame may travel.
+// MaxTTL is still written into every frame header. Nothing honors it any more --
+// frames are never forwarded -- but the field is part of the on-wire layout, so
+// dropping it would break decoding against older peers.
 const MaxTTL = 16
 
 // Frame is a routed mesh frame.
@@ -106,8 +117,6 @@ type Node struct {
 	mu        sync.Mutex
 	links     map[protocol.PeerID]*Link
 	byIP      map[string]protocol.PeerID
-	routes    map[string]protocol.PeerID // learned next hop for a virtual IP
-	known     map[string]struct{}
 	seen      map[seenKey]struct{}
 	seenOrder []seenKey
 	lastID    uint32
@@ -127,14 +136,12 @@ const maxSeen = 8192
 // NewNode creates a node with the given virtual address and subnet.
 func NewNode(id protocol.PeerID, vip net.IP, network *net.IPNet) *Node {
 	return &Node{
-		ID:     id,
-		Vip:    vip,
-		Net:    network,
-		links:  make(map[protocol.PeerID]*Link),
-		byIP:   make(map[string]protocol.PeerID),
-		routes: make(map[string]protocol.PeerID),
-		known:  make(map[string]struct{}),
-		seen:   make(map[seenKey]struct{}),
+		ID:    id,
+		Vip:   vip,
+		Net:   network,
+		links: make(map[protocol.PeerID]*Link),
+		byIP:  make(map[string]protocol.PeerID),
+		seen:  make(map[seenKey]struct{}),
 	}
 }
 
@@ -157,81 +164,56 @@ func (n *Node) RemoveLink(peerID protocol.PeerID) {
 			delete(n.byIP, l.Vip.String())
 		}
 	}
-	for dst, next := range n.routes {
-		if next == peerID {
-			delete(n.routes, dst)
-		}
-	}
 	delete(n.links, peerID)
 }
 
-// learnRoute records that srcIP is reachable via the peer we received it
-// from. This lets later unicasts avoid flooding once a path has been seen.
-func (n *Node) learnRoute(src net.IP, via protocol.PeerID) {
-	if src == nil || via == (protocol.PeerID{}) {
-		return
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.routes[src.String()] = via
-}
-
-// AddKnownIP records a virtual address that exists in the room. Unknown
-// unicast destinations are dropped instead of flooding the whole mesh.
-func (n *Node) AddKnownIP(ip net.IP) {
-	if ip == nil {
-		return
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.known[ip.String()] = struct{}{}
-}
-
-// RemoveKnownIP forgets a virtual address, e.g. when a member leaves.
-func (n *Node) RemoveKnownIP(ip net.IP) {
-	if ip == nil {
-		return
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	delete(n.known, ip.String())
-}
-
-// isKnown reports whether a virtual address is a known room member. The
-// caller must hold n.mu.
-func (n *Node) isKnown(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	_, ok := n.known[ip.String()]
-	return ok
-}
-
-// SendTo routes a payload to a virtual address, flooding when no direct link
-// is known.
+// SendTo delivers a payload to a virtual address over the direct link that
+// reaches it. There is no alternative path: without a punched link the send
+// fails rather than asking someone else to carry it.
 func (n *Node) SendTo(dst net.IP, payload []byte) error {
 	n.mu.Lock()
-	pktID := n.nextID()
+	f := &Frame{Src: n.Vip, Dst: dst, PktID: n.nextID(), TTL: MaxTTL, Payload: payload}
+	link := n.links[n.byIP[dst.String()]]
 	n.mu.Unlock()
-	f := &Frame{Src: n.Vip, Dst: dst, PktID: pktID, TTL: MaxTTL, Payload: payload}
+
+	if link == nil || link.Send == nil {
+		return ErrNoDirectPath
+	}
 	n.markSeen(f)
-	return n.forward(f, protocol.PeerID{})
+	return link.Send(Encode(f))
 }
 
-// Broadcast floods a payload to every peer.
+// Broadcast fans a payload out to every direct link. The peer that receives it
+// delivers it locally and does not pass it on, so coverage is exactly the set of
+// links this node actually punched.
 func (n *Node) Broadcast(payload []byte) error {
 	n.mu.Lock()
-	pktID := n.nextID()
-	bcast := n.broadcastIP()
+	f := &Frame{
+		Broadcast: true,
+		Src:       n.Vip,
+		Dst:       n.broadcastIP(),
+		PktID:     n.nextID(),
+		TTL:       MaxTTL,
+		Payload:   payload,
+	}
+	links := n.snapshot()
 	n.mu.Unlock()
-	f := &Frame{Broadcast: true, Src: n.Vip, Dst: bcast, PktID: pktID, TTL: MaxTTL, Payload: payload}
+
 	n.markSeen(f)
-	return n.forward(f, protocol.PeerID{})
+	encoded := Encode(f)
+	for _, l := range links {
+		if l.Send != nil {
+			l.Send(encoded)
+		}
+	}
+	return nil
 }
 
-// Handle processes a frame received on a direct link. The origin of the
-// frame (the peer it arrived from) is used to avoid echoing back.
-func (n *Node) Handle(from protocol.PeerID, payload []byte) error {
+// Handle processes a frame received on a direct link: it is delivered when it
+// is addressed to this node, or when it is a subnet broadcast/multicast. A frame
+// for a third destination is dropped -- this plane carries nothing for anyone
+// else, so there is no next hop to pick and no echo to avoid.
+func (n *Node) Handle(_ protocol.PeerID, payload []byte) error {
 	f, err := Decode(payload)
 	if err != nil {
 		return err
@@ -240,73 +222,15 @@ func (n *Node) Handle(from protocol.PeerID, payload []byte) error {
 		return nil
 	}
 	n.markSeen(f)
-	n.learnRoute(f.Src, from)
 
+	if n.OnData == nil {
+		return nil
+	}
 	if f.Dst != nil && f.Dst.Equal(n.Vip) {
-		// unicast to us: deliver
-		if n.OnData != nil {
-			return n.OnData(f.Src, f.Payload)
-		}
-		return nil
+		return n.OnData(f.Src, f.Payload)
 	}
-
-	toBroadcast := f.Broadcast || n.isBroadcast(f.Dst)
-	if toBroadcast {
-		// broadcast/multicast: deliver locally and forward
-		if n.OnData != nil {
-			n.OnData(f.Src, f.Payload)
-		}
-	}
-	if f.TTL <= 1 {
-		return nil
-	}
-	f.TTL--
-	return n.forward(f, from)
-}
-
-// forward sends a frame to the right links. When from is non-zero the frame
-// is not sent back on that link.
-func (n *Node) forward(f *Frame, from protocol.PeerID) error {
-	n.mu.Lock()
-	links := n.snapshot()
-	var targets []*Link
-	toBroadcast := f.Broadcast || n.isBroadcast(f.Dst)
-	if toBroadcast {
-		for _, l := range links {
-			if l.PeerID != from {
-				targets = append(targets, l)
-			}
-		}
-	} else {
-		// unicast: prefer a direct link, then a learned route, then flood
-		if pid, ok := n.byIP[f.Dst.String()]; ok {
-			if l := n.links[pid]; l != nil && l.PeerID != from {
-				targets = append(targets, l)
-			} else {
-				targets = n.othersExcept(from)
-			}
-		} else if pid, ok := n.routes[f.Dst.String()]; ok {
-			if l := n.links[pid]; l != nil && l.PeerID != from {
-				targets = append(targets, l)
-			} else {
-				targets = n.othersExcept(from)
-			}
-		} else if !n.isKnown(f.Dst) && !f.Dst.Equal(n.Vip) {
-			// Unknown destination: flooding would only amplify traffic.
-			targets = nil
-		} else {
-			// Known destination without a route: flood so multi-hop
-			// routing can still find it.
-			targets = n.othersExcept(from)
-		}
-	}
-	n.mu.Unlock()
-
-	encoded := Encode(f)
-	for _, l := range targets {
-		if l.Send != nil {
-			l.Send(encoded)
-		}
+	if f.Broadcast || n.isBroadcast(f.Dst) {
+		return n.OnData(f.Src, f.Payload)
 	}
 	return nil
 }
@@ -315,16 +239,6 @@ func (n *Node) snapshot() []*Link {
 	out := make([]*Link, 0, len(n.links))
 	for _, l := range n.links {
 		out = append(out, l)
-	}
-	return out
-}
-
-func (n *Node) othersExcept(from protocol.PeerID) []*Link {
-	var out []*Link
-	for id, l := range n.links {
-		if id != from {
-			out = append(out, l)
-		}
 	}
 	return out
 }
