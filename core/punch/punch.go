@@ -102,6 +102,13 @@ type Punch struct {
 	once   sync.Once
 	wg     sync.WaitGroup
 	sendCh chan sendItem
+	// One pacing budget for the engine, not one per peer: the ceiling exists to
+	// protect the device's NIC and its NAT's session-allocation rate, both of
+	// which are shared by every peer. With a budget per probe loop, a 3-node room
+	// doubled the rate the phone puts on its carrier NAT.
+	sendMu   sync.Mutex
+	nextSlot time.Time
+	slotPace time.Duration
 }
 
 type sendItem struct {
@@ -149,15 +156,20 @@ type probeStamp struct {
 // pool right away: AddPeer starts probing immediately, so a caller that adds a
 // peer before Start must already find a socket to write through.
 func New(conn net.PacketConn, myID protocol.PeerID, my NATInfo, cfg Config) *Punch {
+	pps := cfg.PunchPPS
+	if pps <= 0 {
+		pps = defaultPunchPPS
+	}
 	return &Punch{
-		Conn:   conn,
-		Conns:  []net.PacketConn{conn},
-		MyID:   myID,
-		My:     my,
-		Config: cfg,
-		sendCh: make(chan sendItem, 4096),
-		peers:  make(map[protocol.PeerID]*peer),
-		done:   make(chan struct{}),
+		Conn:     conn,
+		Conns:    []net.PacketConn{conn},
+		MyID:     myID,
+		My:       my,
+		Config:   cfg,
+		sendCh:   make(chan sendItem, 4096),
+		peers:    make(map[protocol.PeerID]*peer),
+		done:     make(chan struct{}),
+		slotPace: time.Second / time.Duration(pps),
 	}
 }
 
@@ -504,6 +516,37 @@ func (p *Punch) peer(id protocol.PeerID) *peer {
 	return p.peers[id]
 }
 
+// sendTurn reserves this probe's slot in the engine-wide rate budget and blocks
+// until it is due. The ceiling is deliberately shared by all peers: it exists to
+// keep the device's own link usable while punching, and a per-peer budget made
+// the load grow with the room size instead of staying at the configured cap.
+// It reports false when the peer or the engine stopped while waiting, so pacing
+// can never turn into a send loop that ignores teardown.
+func (p *Punch) sendTurn(stop <-chan struct{}) bool {
+	pace := p.slotPace
+	if pace <= 0 {
+		pace = time.Second / time.Duration(defaultPunchPPS)
+	}
+	p.sendMu.Lock()
+	now := time.Now()
+	if p.nextSlot.Before(now) {
+		p.nextSlot = now
+	}
+	slot := p.nextSlot
+	p.nextSlot = slot.Add(pace)
+	p.sendMu.Unlock()
+	if d := time.Until(slot); d > 0 {
+		select {
+		case <-p.done:
+			return false
+		case <-stop:
+			return false
+		case <-time.After(d):
+		}
+	}
+	return true
+}
+
 // probeLoop probes all targets for one peer until connected or the peer's
 // generation is replaced/removed.
 func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
@@ -580,13 +623,8 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 	// round; blasting them as fast as the loop allows saturates the host NIC and
 	// overflows the router's NAT conntrack table, which takes the entire network
 	// offline. Pace the sweep instead -- EasyTier-class punching lands within
-	// seconds at a couple thousand packets/s, so a cap costs nothing real.
-	pps := cfg.PunchPPS
-	if pps <= 0 {
-		pps = defaultPunchPPS
-	}
-	pace := time.Second / time.Duration(pps)
-	nextSend := time.Now()
+	// seconds at a couple thousand packets/s, so a cap costs nothing real. The
+	// budget itself lives on the Puncher so it is shared with every other peer.
 	// maxTier is the best path this plan can reach; confirmedAt starts the bounded
 	// window in which an already-connected peer keeps probing better paths.
 	maxTier := maxPlannedTier(punchEps)
@@ -660,7 +698,6 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				wait = upgradeProbeInterval
 			}
 		}
-		nextSend = time.Now()
 		for _, ep := range eps {
 			if p.stopped() {
 				return
@@ -681,18 +718,13 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				(ep.Socket+round)%plantStaggerDiv != 0 {
 				continue
 			}
-			p.sendProbe(ps, ep)
-			// Rate-limit the sweep: block until this probe's scheduled slot.
-			nextSend = nextSend.Add(pace)
-			if d := time.Until(nextSend); d > 0 {
-				select {
-				case <-p.done:
-					return
-				case <-stop:
-					return
-				case <-time.After(d):
-				}
+			// Rate-limit the sweep: take this probe's slot in the engine-wide
+			// budget, so peers probing at the same time split one ceiling instead
+			// of each running at full rate.
+			if !p.sendTurn(stop) {
+				return
 			}
+			p.sendProbe(ps, ep)
 		}
 		round++
 		// periodic activity heartbeat

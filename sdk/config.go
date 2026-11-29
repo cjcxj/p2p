@@ -84,15 +84,17 @@ type Config struct {
 	// when a hard peer announces its CGNAT egress pool (a CIDR block inferred
 	// from its sampled STUN addresses). 0 = SDK default (64).
 	SprayIPMax int
-	// PunchPPS caps probe packets sent per second per peer during punching. It
-	// is a safety limit: an unthrottled wide CGNAT spray saturates the host NIC
-	// and overflows the router's NAT conntrack table, taking the whole network
-	// down. 0 = SDK default (1500).
+	// PunchPPS caps probe packets sent per second by the engine, shared by every
+	// peer it is punching with. It is a safety limit: an unthrottled wide CGNAT
+	// spray saturates the host NIC and overflows the router's NAT conntrack
+	// table, taking the whole network down, and a per-peer cap would let the load
+	// scale with the room instead of staying at this ceiling.
+	// 0 = SDK default (1500).
 	PunchPPS int
 	// EscalateAfterMs is how long a peer classified as cone may fail to connect
 	// before the engine re-plans it as hard (plant+spray). This recovers a
 	// symmetric CGNAT that was flakily misdetected as cone, which otherwise
-	// strands the link on a single public probe. 0 = engine default (3000).
+	// strands the link on a single public probe. 0 = engine default (2000).
 	EscalateAfterMs int
 	// STUNSecondaries is a comma-separated list of extra observation addresses
 	// ("host:port,host:port") used to discover the destination-rotating CGNAT

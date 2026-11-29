@@ -264,15 +264,17 @@ type Config struct {
 	// SprayIPMax bounds how many distinct public addresses the spray leg covers
 	// when a hard peer announces an egress pool. 0 = defaultSprayIPMax (64).
 	SprayIPMax int
-	// PunchPPS caps how many probe packets the engine sends per second per peer.
-	// Without it a wide CGNAT spray (pool IPs x port window) blasts the host NIC
-	// and, worse, exhausts the home router's NAT conntrack table, which takes
-	// the whole network down -- not just this app. 0 = defaultPunchPPS.
+	// PunchPPS caps how many probe packets the engine sends per second, shared by
+	// every peer being punched. Without it a wide CGNAT spray (pool IPs x port
+	// window) blasts the host NIC and, worse, exhausts the home router's NAT
+	// conntrack table, which takes the whole network down -- not just this app.
+	// A per-peer cap would make the load grow with the room instead of staying at
+	// this ceiling, which is why it is one budget. 0 = defaultPunchPPS.
 	PunchPPS int
 	// EscalateAfterMs is how long a cone-classified peer may fail to connect
 	// before the engine re-plans it as hard (plant+spray). Guards against a
 	// symmetric CGNAT being flakily classified as cone, which otherwise strands
-	// the link on a single public probe that never re-rolls. 0 = 3000ms.
+	// the link on a single public probe that never re-rolls. 0 = 2000ms.
 	EscalateAfterMs int
 	// OnLog, when set, receives verbose hole-punching flow messages.
 	OnLog func(format string, args ...interface{})
