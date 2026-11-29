@@ -1,6 +1,7 @@
 package com.example.p2pdemo
 
 import android.content.Context
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,8 +68,11 @@ class MeshController(context: Context) {
     private var echoServer: TcpEchoServer? = null
     private var networkReconnectJob: Job? = null
 
-    private val networkMonitor = NetworkMonitor(appContext) { prev, next ->
-        onPhysicalNetworkChanged(prev, next)
+    /** 上一次因为网络回调重建会话的时刻（单调钟），用来压掉无线电抖动引发的连拆。 */
+    private var lastNetworkRebuildAt = 0L
+
+    private val networkMonitor = NetworkMonitor(appContext) { prev, next, rebuild ->
+        onPhysicalNetworkChanged(prev, next, rebuild)
     }
 
     private val protector = SocketProtector { fd -> VpnBridge.protect(fd) }
@@ -303,17 +307,29 @@ class MeshController(context: Context) {
 
     // ---------- 物理网络切换 ----------
 
-    private fun onPhysicalNetworkChanged(prev: String, next: String) {
+    private fun onPhysicalNetworkChanged(prev: String, next: String, rebuild: Boolean) {
         updateState { copy(networkLabel = next) }
         log(LogKind.Info, "物理网络变化：$prev -> $next")
         if (_state.value.tunnel == TunnelPhase.On) {
             VpnBridge.refreshUnderlyingNetworks()
         }
-        val st = _state.value
-        val cfg = activeConfig ?: st.config
-        if (!st.hasSession || !cfg.autoReconnectOnNetworkChange || next == "离线") {
+        if (!rebuild) {
             return
         }
+        val st = _state.value
+        val cfg = activeConfig ?: st.config
+        if (!st.hasSession || !cfg.autoReconnectOnNetworkChange) {
+            return
+        }
+        // 到这里说明判定认为会话真的没了承载网卡。重建会扔掉 WG 密钥、信令 TCP 和已经
+        // 打好的洞，房间里每个节点都得跟着重打一遍，所以不能便宜：无线电抖成方波时
+        // （灭屏省电、双卡来回切）30 秒内只拆一次，后面的判定只记账不动作。
+        val now = SystemClock.elapsedRealtime()
+        if (lastNetworkRebuildAt != 0L && now - lastNetworkRebuildAt < REBUILD_MIN_INTERVAL_MS) {
+            log(LogKind.Info, "判定需要重建会话，但 ${REBUILD_MIN_INTERVAL_MS / 1000} 秒内刚重建过，本次不再拆链")
+            return
+        }
+        lastNetworkRebuildAt = now
         networkReconnectJob?.cancel()
         networkReconnectJob = scope.launch {
             // Release the room slot now, while the old interface may still carry a
@@ -347,6 +363,12 @@ class MeshController(context: Context) {
             doDisconnect(stopSessionSvc = false)
         }
         val s = session ?: createSession(cfg) ?: return false
+        // 从这一刻起，网络回调要有「会话骑在哪张网卡上」的基准，否则只能靠偏好标签
+        // 猜，而标签是会被灭屏省电刷新的。
+        val carrier = networkMonitor.bindSession()
+        if (carrier == null) {
+            log(LogKind.Info, "暂时认不出会话承载在哪张网卡（虚拟网卡在场且有多张网络），切网自动重建先不生效")
+        }
         if (_state.value.phase == SessionPhase.Connected && _state.value.localIp.isNotEmpty()) {
             MeshSessionService.start(appContext)
             return true
@@ -433,6 +455,8 @@ class MeshController(context: Context) {
         val s = session
         session = null
         activeConfig = null
+        // 会话一没，网络回调就没有可拆的东西了；留着基准会让下一次回调凭空重连。
+        networkMonitor.unbindSession()
         stopEcho()
         s?.disconnect()
         updateState {
@@ -704,6 +728,7 @@ class MeshController(context: Context) {
         private const val BRIDGE_TIMEOUT_MS = 2_000L
         private const val BRIDGE_POLL_MS = 100L
         private const val NETWORK_SETTLE_MS = 2_000L
+        private const val REBUILD_MIN_INTERVAL_MS = 30_000L
         private const val MAX_LOGS = 400
         private const val MAX_MESSAGES = 200
         private const val DEFAULT_SUBNET = "10.9.0.0/24"

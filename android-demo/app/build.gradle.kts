@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.p2pdemo"
         minSdk = 24
         targetSdk = 36
-        versionCode = 29
-        versionName = "3.10"
+        versionCode = 30
+        versionName = "3.11"
     }
 
     // Release signing reads keystore.properties (gitignored) so the keystore
@@ -77,4 +77,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // 只有纯逻辑（切网重建判据）走 JVM 单测；版本取本机 Gradle 缓存里已有的，
+    // 保证 `--offline` 编得动。
+    testImplementation("junit:junit:4.13.2")
 }
