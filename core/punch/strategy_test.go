@@ -731,7 +731,7 @@ func TestHotWindowRotatesAcrossEveryCandidate(t *testing.T) {
 	}
 	seen := map[string]int{}
 	for round := 0; round*hotIPsPerRound < 2*len(cands); round++ {
-		win := hotWindow(cands, round)
+		win := hotWindow(cands, round, hotIPsPerRound)
 		if len(win) != hotIPsPerRound {
 			t.Fatalf("round %d window holds %d, want %d", round, len(win), hotIPsPerRound)
 		}
@@ -741,5 +741,42 @@ func TestHotWindowRotatesAcrossEveryCandidate(t *testing.T) {
 	}
 	if len(seen) != len(cands) {
 		t.Fatalf("rotation reached %d of %d candidates", len(seen), len(cands))
+	}
+}
+
+// The cluster the carrier rotates inside has to lead the queue, not the address the
+// observer happened to be pointing at. Live case: primary 223.104.77.183, cluster
+// 223.104.68.176/29, and the peer was actually reached from .68.181 -- so round 0
+// aiming at the primary burns the window on a bucket the peer never uses.
+func TestCandidateIPsLeadWithTheAnnouncedCluster(t *testing.T) {
+	n := NATInfo{
+		Type:       stun.NatSymmetric,
+		PublicAddr: addr("223.104.77.183", 39189),
+		PublicIPs: []net.IP{
+			net.ParseIP("223.104.68.183"),
+			net.ParseIP("223.104.68.177"),
+			net.ParseIP("223.104.68.179"),
+		},
+		PoolCIDR: &net.IPNet{IP: net.ParseIP("223.104.68.176").To4(), Mask: net.CIDRMask(29, 32)},
+	}
+	got := n.CandidateIPs()
+	if len(got) != 4 {
+		t.Fatalf("got %d candidates %v, want 4", len(got), got)
+	}
+	for i, want := range []string{"223.104.68.177", "223.104.68.179", "223.104.68.183"} {
+		if got[i].String() != want {
+			t.Fatalf("candidate %d = %s, want the cluster address %s", i, got[i], want)
+		}
+	}
+	if got[3].String() != "223.104.77.183" {
+		t.Fatalf("the out-of-cluster address must survive at the end, got %s", got[3])
+	}
+
+	// Without an announced cluster nothing may reorder: the primary is the only
+	// evidence there is.
+	bare := NATInfo{Type: stun.NatSymmetric, PublicAddr: addr("223.104.77.183", 39189),
+		PublicIPs: []net.IP{net.ParseIP("223.104.77.200")}}
+	if first := bare.CandidateIPs()[0].String(); first != "223.104.77.183" {
+		t.Fatalf("without a pool the primary must lead, got %s", first)
 	}
 }

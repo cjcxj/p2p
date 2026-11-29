@@ -3,6 +3,7 @@ package punch
 import (
 	"math/rand"
 	"net"
+	"sort"
 
 	"p2p/core/stun"
 )
@@ -17,10 +18,10 @@ const defaultPeerPortOffset = 20
 // works when the peer's NAT randomizes the per-socket public port.
 const defaultSymmetricSpray = 1024
 
-// defaultSprayIPMax bounds how many distinct public addresses the spray leg
-// covers when a peer announces an egress pool. A CGNAT block is usually a few
-// dozen contiguous addresses; the cap stops a mistakenly-wide prefix (e.g. /24)
-// from multiplying the birthday attack into an unbounded flood.
+// defaultSprayIPMax is the default per-round address budget for the spray leg.
+// It now only ever *narrows* a round: widening past hotIPsPerRound would push the
+// round past what the rate ceiling can finish inside the connect window, which is
+// how a 36-candidate announcement stopped connecting altogether.
 const defaultSprayIPMax = 64
 
 // coldSprayFloor is the minimum probe ports given to each un-observed pool IP
@@ -118,6 +119,26 @@ func (n NATInfo) CandidateIPs() []net.IP {
 		seen[ip.String()] = true
 		out = append(out, ip)
 	}
+
+	// The announced egress cluster leads. A carrier that rotates egress by
+	// destination puts the *observer's* address in a different bucket from the one
+	// a given peer will be reached through -- live case: primary .77.183, cluster
+	// .68.176/29, and the peer was actually reached at .68.181 -- so the sampled
+	// addresses inside the cluster are the likeliest targets for the first rounds,
+	// and hotWindow takes them first. Sorting inside the group keeps the round plan
+	// deterministic across processes.
+	if n.PoolCIDR != nil {
+		var inCluster []net.IP
+		for _, ip := range n.candidatePool() {
+			if n.PoolCIDR.Contains(ip) {
+				inCluster = append(inCluster, ip)
+			}
+		}
+		sort.Slice(inCluster, func(i, j int) bool { return ipToU32(inCluster[i]) < ipToU32(inCluster[j]) })
+		for _, ip := range inCluster {
+			add(ip)
+		}
+	}
 	if n.PublicAddr != nil {
 		add(n.PublicAddr.IP)
 	}
@@ -125,6 +146,15 @@ func (n NATInfo) CandidateIPs() []net.IP {
 		add(ip)
 	}
 	return out
+}
+
+// candidatePool is the raw address list before ordering.
+func (n NATInfo) candidatePool() []net.IP {
+	out := make([]net.IP, 0, 1+len(n.PublicIPs))
+	if n.PublicAddr != nil {
+		out = append(out, n.PublicAddr.IP)
+	}
+	return append(out, n.PublicIPs...)
 }
 
 // hotIPsPerRound bounds how many candidate addresses the spray leg aims at with a
@@ -137,15 +167,19 @@ func (n NATInfo) CandidateIPs() []net.IP {
 // candidate still gets full strength within len/hotIPsPerRound rounds.
 const hotIPsPerRound = 4
 
-// hotWindow returns the candidates this round sprays at full strength. The input
-// order is stable, so consecutive rounds walk the whole set.
-func hotWindow(ips []net.IP, round int) []net.IP {
-	if len(ips) <= hotIPsPerRound {
+// hotWindow returns the candidates this round sprays at full strength, at most
+// limit of them. The input order is stable, so consecutive rounds walk the whole
+// set.
+func hotWindow(ips []net.IP, round, limit int) []net.IP {
+	if limit <= 0 || limit > hotIPsPerRound {
+		limit = hotIPsPerRound
+	}
+	if len(ips) <= limit {
 		return ips
 	}
-	start := (round * hotIPsPerRound) % len(ips)
-	out := make([]net.IP, 0, hotIPsPerRound)
-	for i := 0; i < hotIPsPerRound; i++ {
+	start := (round * limit) % len(ips)
+	out := make([]net.IP, 0, limit)
+	for i := 0; i < limit; i++ {
 		out = append(out, ips[(start+i)%len(ips)])
 	}
 	return out
@@ -285,8 +319,10 @@ type Config struct {
 	// birthday attack, the path that works against cellular CGNAT. 0 = use
 	// defaultSymmetricSpray (1024).
 	SymmetricSpray int
-	// SprayIPMax bounds how many distinct public addresses the spray leg covers
-	// when a hard peer announces an egress pool. 0 = defaultSprayIPMax (64).
+	// SprayIPMax caps how many distinct public addresses the spray leg may aim at
+	// in one round. It can narrow a round below hotIPsPerRound but never widen it:
+	// a wider round cannot be finished inside the connect window at the rate
+	// ceiling. 0 = defaultSprayIPMax (64, i.e. no narrowing).
 	SprayIPMax int
 	// PunchPPS caps how many probe packets the engine sends per second, shared by
 	// every peer being punched. Without it a wide CGNAT spray (pool IPs x port
@@ -536,18 +572,22 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 				// budget so its window walks the announced block instead of
 				// re-spraying the same slice forever.
 				candidates := peer.CandidateIPs()
-				observed := hotWindow(candidates, round)
+				perIP := hotIPsPerRound
+				if cfg.SprayIPMax > 0 && cfg.SprayIPMax < perIP {
+					perIP = cfg.SprayIPMax
+				}
+				observed := hotWindow(candidates, round, perIP)
 				isObserved := make(map[string]bool, len(candidates))
 				for _, ip := range candidates {
 					isObserved[ip.String()] = true
 				}
 				var coldIPs []net.IP
-				for _, ip := range peer.SprayIPs(hotIPsPerRound, round) {
+				for _, ip := range peer.SprayIPs(perIP, round) {
 					if isObserved[ip.String()] {
 						continue
 					}
 					coldIPs = append(coldIPs, ip)
-					if len(coldIPs) == hotIPsPerRound {
+					if len(coldIPs) == perIP {
 						break
 					}
 				}
