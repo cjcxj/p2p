@@ -87,6 +87,8 @@ NAT traversal & STUN tuning:
   --spray-ip-max <n>        max public IPs sprayed per round across CGNAT pool (default 64)
   --punch-pps <n>           outbound probe rate limit in packets/sec (default 1500)
   --escalate-ms <ms>        ms before cone peer escalates to plant+spray (default 2000)
+  --probe-backoff-ms <ms>   pin every probe round to this interval, overriding the
+                            failure backoff table (0 = use the table, default)
   --device-id <id>          stable device identity: a reconnect replaces this
                             device's own member instead of adding a second one
   --peer-port-offset <n>    block spray offset from peer public port (default 20)
