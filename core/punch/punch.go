@@ -36,6 +36,16 @@ func (p *Punch) SetWireGuardSink(sink WireGuardSink) {
 	p.wgHook.Store(&sink)
 }
 
+// SetSTUNSink receives datagrams that parse as STUN, or detaches when fn is nil.
+// Called from the read goroutine; it must not block.
+func (p *Punch) SetSTUNSink(fn func([]byte)) {
+	if fn == nil {
+		p.stunHook.Store(nil)
+		return
+	}
+	p.stunHook.Store(&fn)
+}
+
 // keepaliveInterval keeps established NAT mappings alive. It is shorter than
 // common NAT mapping timeouts (30s–120s) while staying low-overhead.
 const keepaliveInterval = 15 * time.Second
@@ -95,6 +105,11 @@ type Punch struct {
 	// sharing this socket -- and therefore this NAT mapping. Swapped atomically
 	// because the tunnel may attach while the read loop is already running.
 	wgHook atomic.Pointer[WireGuardSink]
+	// stunHook routes datagrams that parse as STUN. The engine and the STUN client
+	// share one UDP socket on purpose -- a mapping refresh has to describe the same
+	// NAT binding as the punched path -- and the engine is the only reader, so
+	// without this the SDK could never see the answer to its own request.
+	stunHook atomic.Pointer[func([]byte)]
 
 	mu     sync.Mutex
 	peers  map[protocol.PeerID]*peer
@@ -557,6 +572,25 @@ func (p *Punch) sendTurn(stop <-chan struct{}) bool {
 	return true
 }
 
+// probeDeferred reports whether this endpoint's probe is skipped in this round.
+//
+// Only the plant pool is staggered. A 128-socket plant pool re-sent in full every
+// round floods the cellular CGNAT's port quota / anti-flood (measured: pps 3000
+// with a full re-send dropped to 1/4 of its hit rate), and UDP mappings live
+// 15-60s, so after the first two rounds only a rotating 1/plantStaggerDiv slice
+// needs refreshing -- freeing the rate budget for the spray that actually
+// collides. That works because each plant endpoint carries its own socket index,
+// so (Socket+round)%div walks the whole pool over div rounds.
+//
+// Every other leg must send every round. block and spray endpoints all sit on
+// socket 0, and applying the same condition to them rotates nothing -- it silences
+// the entire leg for div-1 rounds out of div. That was the PBA sweep running once
+// every eight rounds while the plan still listed all 256 targets.
+func probeDeferred(ep Endpoint, round int) bool {
+	return round >= 2 && ep.Kind == "plant" &&
+		(ep.Socket+round)%plantStaggerDiv != 0
+}
+
 // probeLoop probes all targets for one peer until connected or the peer's
 // generation is replaced/removed.
 func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
@@ -717,15 +751,8 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				return
 			default:
 			}
-			// Staggered plant/block refresh. A 128-socket plant pool re-sent in
-			// full every round floods the cellular CGNAT's port quota / anti-flood
-			// (measured: pps 3000 with full re-send dropped to 1/4). UDP mappings
-			// live 15-60s, so after the first two rounds that spread every socket,
-			// only a rotating 1/plantStaggerDiv slice needs refreshing each round to
-			// keep them warm -- freeing the rate budget for the spray that actually
-			// collides. Spray/predicted/public always send every round.
-			if round >= 2 && (ep.Kind == "plant" || ep.Kind == "block") &&
-				(ep.Socket+round)%plantStaggerDiv != 0 {
+			// Staggered plant refresh -- see probeDeferred.
+			if probeDeferred(ep, round) {
 				continue
 			}
 			// Rate-limit the sweep: take this probe's slot in the engine-wide
@@ -891,6 +918,14 @@ func (p *Punch) readLoop(conn net.PacketConn, sockIdx int) {
 					if ua, ok := bp.src.(*net.UDPAddr); ok {
 						(*sink)(bp.data, ua)
 					}
+				}
+				continue
+			}
+			if stun.IsSTUN(bp.data) {
+				// Neither a punch frame nor WireGuard: the answer to a mapping
+				// refresh the SDK issued on this same socket.
+				if sink := p.stunHook.Load(); sink != nil {
+					(*sink)(bp.data)
 				}
 				continue
 			}

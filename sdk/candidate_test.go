@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"testing"
+	"time"
 
 	"p2p/core/protocol"
 	"p2p/core/stun"
@@ -298,6 +299,55 @@ func TestCandidateCarriesGatewayMapping(t *testing.T) {
 
 // The server may advertise points the operator already configured by hand; probing
 // one twice halves the coverage the same budget could have bought.
+// The engine hands every STUN datagram it reads to onSTUN; whether it is *our*
+// answer is decided here, by transaction id. A stale reply accepted as current
+// would publish a mapping that already stopped forwarding, which is the exact
+// failure the refresh exists to remove.
+func TestOnSTUNDeliversOnlyThePendingAnswer(t *testing.T) {
+	s, err := NewSession(&Config{}, nullListener{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tid [12]byte
+	for i := range tid {
+		tid[i] = byte(i + 1)
+	}
+	ch := make(chan *net.UDPAddr, 4)
+	s.stunMu.Lock()
+	s.stunTID, s.stunCh = tid, ch
+	s.stunMu.Unlock()
+
+	other := stun.NewBindingSuccess([12]byte{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}).
+		SetXORMappedAddress(net.ParseIP("203.0.113.5"), 40001)
+	s.onSTUN(other.Encode())
+	select {
+	case ua := <-ch:
+		t.Fatalf("accepted a reply for a different transaction: %v", ua)
+	default:
+	}
+
+	mine := stun.NewBindingSuccess(tid).
+		SetXORMappedAddress(net.ParseIP("203.0.113.5"), 40001)
+	s.onSTUN(mine.Encode())
+	select {
+	case ua := <-ch:
+		if ua == nil || ua.Port != 40001 {
+			t.Fatalf("got %v, want the mapped address on port 40001", ua)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the matching answer never reached the waiter")
+	}
+
+	// After the pending slot is cleared a late duplicate must be dropped, and a
+	// datagram that is not a STUN answer must not disturb anything.
+	s.stunMu.Lock()
+	s.stunCh = nil
+	s.stunMu.Unlock()
+	s.onSTUN(mine.Encode())
+	s.onSTUN([]byte("not a stun message"))
+	s.onSTUN(nil)
+}
+
 func TestMergeCSVDedupesServerSTUNList(t *testing.T) {
 	if got := mergeCSV("a:3478,b:3478", []string{"b:3478", " c:3478 ", ""}); got != "a:3478,b:3478,c:3478" {
 		t.Fatalf("merge produced %q", got)

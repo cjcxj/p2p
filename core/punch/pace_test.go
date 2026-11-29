@@ -1,11 +1,13 @@
 package punch
 
 import (
+	"net"
 	"sync"
 	"testing"
 	"time"
 
 	"p2p/core/protocol"
+	"p2p/core/stun"
 )
 
 // The rate ceiling is a per-device safety limit, so every peer's probe loop has
@@ -72,6 +74,100 @@ func TestSendTurnDoesNotSleepForSubGranularitySlots(t *testing.T) {
 	}
 	if d := time.Since(start); d > 50*time.Millisecond {
 		t.Fatalf("20000 reservations at 1e6 pps took %s: pacing slept per probe", d)
+	}
+}
+
+// The stagger exists to thin the plant pool, not to mute the other legs. block
+// carried Socket 0 on every endpoint while sharing the stagger condition, so the
+// PBA sweep only actually ran once every plantStaggerDiv rounds even though the
+// plan listed all 256 targets.
+func TestProbeDeferredOnlyThinsPlant(t *testing.T) {
+	for round := 2; round < 2+2*plantStaggerDiv; round++ {
+		for _, kind := range []string{"block", "spray", "public", "pba", "preserve", "lan", "upnp", "ipv6"} {
+			if probeDeferred(Endpoint{Kind: kind, Socket: 0}, round) {
+				t.Fatalf("round %d: the %s leg was silenced by the plant stagger", round, kind)
+			}
+		}
+	}
+
+	// The pool still has to stay warm: any div consecutive rounds must contain
+	// exactly one probe per socket.
+	for sock := 0; sock < 8; sock++ {
+		fired := 0
+		for round := 2; round < 2+plantStaggerDiv; round++ {
+			if !probeDeferred(Endpoint{Kind: "plant", Socket: sock}, round) {
+				fired++
+			}
+		}
+		if fired != 1 {
+			t.Fatalf("plant socket %d fired %d times per %d-round cycle, want exactly 1",
+				sock, fired, plantStaggerDiv)
+		}
+	}
+
+	// The first two rounds send the whole pool, which is what spreads the mappings.
+	for sock := 0; sock < 8; sock++ {
+		if probeDeferred(Endpoint{Kind: "plant", Socket: sock}, 0) ||
+			probeDeferred(Endpoint{Kind: "plant", Socket: sock}, 1) {
+			t.Fatalf("plant socket %d was thinned during the initial spread", sock)
+		}
+	}
+}
+
+// The engine is the only reader on the shared UDP socket, so a STUN datagram that
+// arrives while punching is in progress must reach the SDK instead of being
+// dropped as an undecodable punch frame.
+func TestReadLoopRoutesSTUNToSink(t *testing.T) {
+	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Skipf("loopback udp unavailable: %v", err)
+	}
+	p := New(sock, protocol.NewPeerID(), NATInfo{}, Config{})
+	got := make(chan []byte, 4)
+	p.SetSTUNSink(func(b []byte) {
+		select {
+		case got <- b:
+		default:
+		}
+	})
+	p.Start()
+	closer, err2 := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	// Registered last so teardown closes the sockets before Stop joins the loops.
+	defer func() {
+		closer.Close()
+		sock.Close()
+		p.Stop()
+	}()
+
+	var tid [12]byte
+	copy(tid[:], "refresh-test")
+	msg := stun.NewBindingSuccess(tid).SetXORMappedAddress(net.IPv4(203, 0, 113, 5), 41000)
+	if _, err := closer.WriteTo(msg.Encode(), sock.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case b := <-got:
+		m, derr := stun.Decode(b)
+		if derr != nil || m.Type != stun.BindingSuccess || m.TID != tid {
+			t.Fatalf("sink got a damaged answer: %v", derr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the STUN answer was dropped instead of routed to the sink")
+	}
+
+	// Detaching must restore the old behaviour rather than panic on nil.
+	p.SetSTUNSink(nil)
+	if _, err := closer.WriteTo(msg.Encode(), sock.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-got:
+		t.Fatal("a detached sink still received data")
+	default:
 	}
 }
 

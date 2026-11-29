@@ -48,13 +48,19 @@ type Session struct {
 	conn       net.PacketConn
 	extraConns []*net.UDPConn // spray pool; closed in Close
 	det        *stun.Detection
-	id         protocol.PeerID
-	vip        net.IP
-	ipnet      *net.IPNet
-	sig        *signaling.Client
-	ph         *punch.Punch
-	mesh       *mesh.Node
-	room       string
+	// Mapping refresh. The punch engine owns the only reader on the shared UDP
+	// socket, so a refresh is an out-of-band request/response pair matched here
+	// rather than a synchronous stun.Client call, which would steal the reply.
+	stunMu  sync.Mutex
+	stunTID [12]byte
+	stunCh  chan *net.UDPAddr
+	id      protocol.PeerID
+	vip     net.IP
+	ipnet   *net.IPNet
+	sig     *signaling.Client
+	ph      *punch.Punch
+	mesh    *mesh.Node
+	room    string
 
 	x25519    *ecdh.PrivateKey
 	protector SocketProtector
@@ -632,33 +638,16 @@ func (s *Session) Disconnect() {
 
 // run is the connection pipeline.
 func (s *Session) run(room string) {
-	// 1. NAT detection over our UDP socket.
-	det, err := s.detect()
-	if err != nil {
-		det = &stun.Detection{NATType: stun.NatUnknown, LocalAddr: localUDP(s.conn)}
-	}
-	s.mu.Lock()
-	s.det = det
-	s.mu.Unlock()
-	// The classification decides the whole punching plan, and a wrong one is
-	// invisible unless the evidence is printed: "port_restricted_cone" learned
-	// from a reachable alternate destination and the same guess learned from
-	// nothing look identical otherwise.
-	if m := det.Method(); m != "" {
-		s.debugf("p2p: NAT " + string(det.NATType) + ": " + m)
-	}
-	// Detection sets a read deadline on the socket; clear it so the punch
-	// engine can block freely.
-	if dc, ok := s.conn.(interface{ SetReadDeadline(time.Time) error }); ok {
-		dc.SetReadDeadline(time.Time{})
-	}
-
-	// 2. Signaling handshake (assigns our peer id and virtual address).
+	// 1. Signaling handshake first. It assigns our peer id and virtual address, and
+	// it is what tells us which observation points this deployment actually publishes.
+	// Doing it before detection is the only way the server's STUN list can influence
+	// the very first NAT classification -- the one that decides the whole plan.
 	var sigAuth *signaling.Auth
 	if s.cfg.AuthSecret != "" {
 		sigAuth = &signaling.Auth{User: s.cfg.AuthUser, Secret: s.cfg.AuthSecret}
 	}
 	var sig *signaling.Client
+	var err error
 	if s.cfg.TLS {
 		tlsCfg := &tls.Config{
 			ServerName:         s.cfg.TLSServerName,
@@ -682,19 +671,35 @@ func (s *Session) run(room string) {
 		_, s.ipnet, _ = net.ParseCIDR(n)
 	}
 	s.sig = sig
-	// A deployment configures its observation points once, on the server. They
-	// arrive after the first detection has already run, so they are folded into the
-	// configuration for every detection from here on -- the reconnect path included.
+	// Kept separate from cfg: cfg is read without a lock in many places, so
+	// rewriting a field of it at runtime is a data race that only shows up on the
+	// next reconnect.
 	if extra := sig.STUNServers(); len(extra) > 0 {
-		// A deployment configures its observation points once, on the server. They
-		// arrive after the first detection has already run, so they apply to every
-		// detection from here on -- the reconnect path included. Kept separate from
-		// cfg: cfg is read without a lock in many places, so rewriting a field of it
-		// at runtime is a data race that only shows up on the next reconnect.
 		s.serverSTUNs = extra
 	}
 	s.mu.Unlock()
 	s.emit(EventStateChanged, "", []byte(StateConnecting))
+
+	// 2. NAT detection over our UDP socket, now carrying every observation point the
+	// deployment publishes. The classification decides the whole punching plan, and a
+	// wrong one is invisible unless the evidence is printed: "port_restricted_cone"
+	// learned from a reachable alternate destination and the same guess learned from
+	// nothing look identical otherwise.
+	det, err := s.detect()
+	if err != nil {
+		det = &stun.Detection{NATType: stun.NatUnknown, LocalAddr: localUDP(s.conn)}
+	}
+	s.mu.Lock()
+	s.det = det
+	s.mu.Unlock()
+	if m := det.Method(); m != "" {
+		s.debugf("p2p: NAT " + string(det.NATType) + ": " + m)
+	}
+	// Detection sets a read deadline on the socket; clear it so the punch
+	// engine can block freely.
+	if dc, ok := s.conn.(interface{ SetReadDeadline(time.Time) error }); ok {
+		dc.SetReadDeadline(time.Time{})
+	}
 
 	// 3. Mesh node (virtual addressing + routing).
 	meshNode := mesh.NewNode(s.id, s.vip, s.ipnet)
@@ -843,6 +848,9 @@ func (s *Session) run(room string) {
 		s.mu.Unlock()
 		ph.Conns = pool
 	}
+	// Register before Start: the engine becomes the socket's only reader, and a
+	// mid-session mapping refresh has to have somewhere to deliver its answer.
+	ph.SetSTUNSink(s.onSTUN)
 	ph.Start()
 	s.mu.Lock()
 	s.ph = ph
@@ -952,7 +960,12 @@ func (s *Session) detect() (*stun.Detection, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if ua := stun.MapExternalUDP(det.LocalAddr.IP, det.LocalAddr.Port, 400*time.Millisecond); ua != nil {
+			// One shared post-detection window for both optional probes. A gateway
+			// mapping is worth more than any port guess -- the peer can reach us on
+			// it before a single probe is sent -- and 400ms was short enough to lose
+			// a slow IGD's SSDP response on Wi-Fi. The IPv6 probe below runs in the
+			// same goroutine group, so widening both costs one window, not two.
+			if ua := stun.MapExternalUDP(det.LocalAddr.IP, det.LocalAddr.Port, gatewayBudget); ua != nil {
 				det.UPnPAddr = ua
 			}
 		}()
@@ -1000,13 +1013,107 @@ func (s *Session) probeIPv6() (net.PacketConn, *net.UDPAddr) {
 		return nil, nil
 	}
 	sc := &stun.Client{Conn: c6}
-	for _, r := range sc.ConcurrentBindAll(addrs, 500*time.Millisecond) {
+	for _, r := range sc.ConcurrentBindAll(addrs, gatewayBudget) {
 		if r.Mapped != nil && r.Mapped.IP != nil && r.Mapped.IP.IsGlobalUnicast() {
 			return c6, r.Mapped
 		}
 	}
 	c6.Close()
 	return nil, nil
+}
+
+// refreshBudget bounds one mid-session mapping probe. It matches the STUN client's
+// own per-request timeout so a cellular path that needs a resend still answers.
+const refreshBudget = 1200 * time.Millisecond
+
+// gatewayBudget is the single window the two optional post-detection probes share:
+// a gateway port mapping and a global IPv6 address each turn punching from a
+// probability into a certainty, and they run concurrently so the worst case is this
+// window rather than the sum of two. It matches stun.MapExternalUDP's own default
+// so the caller and the library do not disagree about one timeout.
+const gatewayBudget = 1200 * time.Millisecond
+
+// onSTUN is the punch engine's STUN sink. The engine is the only reader of the
+// shared socket, so a mapping-refresh answer lands here and is matched against the
+// transaction id refreshMapping registered. Anything else -- a stale answer, an
+// unsolicited request -- is dropped, and the send never blocks because the read
+// loop must not wait on anyone.
+func (s *Session) onSTUN(b []byte) {
+	m, err := stun.Decode(b)
+	if err != nil || m.Type != stun.BindingSuccess {
+		return
+	}
+	s.stunMu.Lock()
+	tid, ch := s.stunTID, s.stunCh
+	s.stunMu.Unlock()
+	if ch == nil || tid != m.TID {
+		return
+	}
+	ua, err := m.MappedAddress()
+	if err != nil || ua == nil {
+		return
+	}
+	select {
+	case ch <- ua:
+	default:
+	}
+}
+
+// refreshMapping asks the server -- over the very socket the punched path uses --
+// what our public address is right now, and updates the detection record if it
+// moved. It reports whether the address changed.
+//
+// Without this the periodic anchor re-announcement is a no-op for exactly the case
+// it was built for: a CGNAT that re-dials gives us a new port, the old mapping
+// stops forwarding, and sendPunchSync would republish the address measured at
+// startup, leaving the peer aiming at a dead mapping indefinitely.
+func (s *Session) refreshMapping() bool {
+	s.mu.Lock()
+	ph, conn, addr := s.ph, s.conn, s.cfg.STUNAddr
+	s.mu.Unlock()
+	if ph == nil || conn == nil {
+		return false
+	}
+	server, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return false
+	}
+	payload, tid := stun.RefreshRequest()
+	ch := make(chan *net.UDPAddr, 1)
+	s.stunMu.Lock()
+	s.stunTID, s.stunCh = tid, ch
+	s.stunMu.Unlock()
+	defer func() {
+		s.stunMu.Lock()
+		s.stunCh = nil
+		s.stunMu.Unlock()
+	}()
+	if _, err := conn.WriteTo(payload, server); err != nil {
+		return false
+	}
+	select {
+	case ua := <-ch:
+		// The listener runs on this goroutine, so the log line is emitted after the
+		// lock is dropped -- a UI callback that reads session state would otherwise
+		// re-enter s.mu.
+		changed := false
+		s.mu.Lock()
+		if s.det != nil && ua != nil &&
+			(s.det.MappedAddr == nil || s.det.MappedAddr.String() != ua.String()) {
+			// Only a change is worth printing: it is the one event meaning the peer
+			// has been aiming at a dead mapping until now, and nothing else in the
+			// log would show it.
+			s.det.MappedAddr = ua
+			changed = true
+		}
+		s.mu.Unlock()
+		if changed {
+			s.debugf("p2p: public mapping moved to " + ua.String())
+		}
+		return changed
+	case <-time.After(refreshBudget):
+		return false
+	}
 }
 
 // sendPunchSync re-announces our current external address to a single peer through
@@ -1021,6 +1128,9 @@ func (s *Session) sendPunchSync(peerID protocol.PeerID) {
 	if sig == nil || closed {
 		return
 	}
+	// Re-announcing the address we measured at startup would teach the peer
+	// nothing new, which is precisely the failure this message exists to fix.
+	s.refreshMapping()
 	c := *s.buildCandidate()
 	c.PeerID = peerID.String()
 	_ = sig.Send(protocol.Message{

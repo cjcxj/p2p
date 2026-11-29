@@ -82,8 +82,8 @@ func ClientAdvancedUsage() {
 
 NAT traversal & STUN tuning:
   --stun <host:port>        primary STUN server (default: --server)
-  --punch-sockets <n>       socket pool size for symmetric NAT4 (default 256, 0=off)
-  --sym-spray <n>           unique ports sprayed per round by cone peer (default 512)
+  --punch-sockets <n>       socket pool size for symmetric NAT4 (default 128, 0=off)
+  --sym-spray <n>           unique ports sprayed per round by cone peer (default 1024)
   --spray-ip-max <n>        max public IPs sprayed per round across CGNAT pool (default 64)
   --punch-pps <n>           outbound probe rate limit in packets/sec (default 1500)
   --escalate-ms <ms>        ms before cone peer escalates to plant+spray (default 2000)
@@ -203,9 +203,9 @@ func parseClientOptions(mode string, args []string) (*clientOptions, string, err
 	fs.BoolVar(&opts.noLAN, "no-lan", false, "")
 	fs.BoolVar(&opts.noIPv6, "no-ipv6", false, "")
 	fs.BoolVar(&opts.noUPnP, "no-upnp", false, "")
-	fs.IntVar(&opts.punchSockets, "punch-sockets", 256, "")
+	fs.IntVar(&opts.punchSockets, "punch-sockets", 128, "")
 	fs.IntVar(&opts.peerPortOffset, "peer-port-offset", 20, "")
-	fs.IntVar(&opts.symSpray, "sym-spray", 512, "")
+	fs.IntVar(&opts.symSpray, "sym-spray", 1024, "")
 	fs.IntVar(&opts.sprayIPMax, "spray-ip-max", 64, "")
 	fs.IntVar(&opts.punchPPS, "punch-pps", 1500, "")
 	fs.IntVar(&opts.escalateMs, "escalate-ms", 2000, "")
