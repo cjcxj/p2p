@@ -8,8 +8,10 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"p2p/core/mesh"
@@ -91,6 +93,10 @@ type Session struct {
 	closed bool
 	done   chan struct{}
 	once   sync.Once
+	// reconnecting keeps a single signaling-reconnect cycle per session: every
+	// failed read fires OnClose, and without this a flaky link would start a
+	// reconnect goroutine per attempt.
+	reconnecting atomic.Bool
 }
 
 type remote struct {
@@ -636,18 +642,24 @@ func (s *Session) Disconnect() {
 	})
 }
 
-// run is the connection pipeline.
-func (s *Session) run(room string) {
-	// 1. Signaling handshake first. It assigns our peer id and virtual address, and
-	// it is what tells us which observation points this deployment actually publishes.
-	// Doing it before detection is the only way the server's STUN list can influence
-	// the very first NAT classification -- the one that decides the whole plan.
+// signalingReconnectAttempts bounds one reconnect cycle. A network that is really
+// gone is handled by the app's physical-network rebuild; this loop exists for the
+// control channel dying on a link that still works, which recovers in a couple of
+// tries or not at all.
+const signalingReconnectAttempts = 6
+
+// dialSignaling performs the handshake and installs whatever the server hands
+// back. It is used both by the first connect and by a reconnect, so the two can
+// never disagree about which fields a fresh session sets.
+func (s *Session) dialSignaling(room string) (*signaling.Client, error) {
 	var sigAuth *signaling.Auth
 	if s.cfg.AuthSecret != "" {
 		sigAuth = &signaling.Auth{User: s.cfg.AuthUser, Secret: s.cfg.AuthSecret}
 	}
-	var sig *signaling.Client
-	var err error
+	var (
+		sig *signaling.Client
+		err error
+	)
 	if s.cfg.TLS {
 		tlsCfg := &tls.Config{
 			ServerName:         s.cfg.TLSServerName,
@@ -658,9 +670,7 @@ func (s *Session) run(room string) {
 		sig, err = signaling.Dial(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, s.cfg.DeviceID)
 	}
 	if err != nil {
-		s.emit(EventError, "", []byte(err.Error()))
-		s.emit(EventStateChanged, "", []byte(StateFailed))
-		return
+		return nil, err
 	}
 	s.mu.Lock()
 	s.id = sig.PeerID()
@@ -678,6 +688,117 @@ func (s *Session) run(room string) {
 		s.serverSTUNs = extra
 	}
 	s.mu.Unlock()
+	return sig, nil
+}
+
+// serveSignaling wires the read loop and the failure hook, then runs it.
+func (s *Session) serveSignaling(sig *signaling.Client, room string) {
+	sig.OnMessage = func(m protocol.Message) error {
+		return s.onSignaling(m)
+	}
+	sig.OnClose = func(err error) {
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return
+		}
+		s.emit(EventError, "", []byte("signaling: connection closed ("+err.Error()+"); existing p2p links remain active"))
+		go s.reconnectSignaling(room)
+	}
+	go sig.Run()
+}
+
+// reconnectSignaling brings the control channel back after it dies by itself.
+//
+// The data plane survives, which is what made this path look harmless: with no
+// signaling the room list freezes, the heartbeat snapshots that make client views
+// converge stop arriving, new peers are never discovered and punch-syncs never
+// get through -- while the server reaps this member after its idle timeout and
+// the app still reports the session online. Nothing used to recover it, because
+// the app only rebuilds on a *physical* network change.
+//
+// Re-dialing carries the same device id, so the server hands back the same virtual
+// address and peers' existing routes stay meaningful. The mapping is refreshed and
+// candidates re-announced afterwards, because the reason the TCP died is often
+// exactly that the path changed.
+func (s *Session) reconnectSignaling(room string) {
+	if !s.reconnecting.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.reconnecting.Store(false)
+
+	backoff := time.Second
+	for attempt := 0; attempt < signalingReconnectAttempts; attempt++ {
+		select {
+		case <-s.done:
+			return
+		case <-time.After(backoff):
+		}
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return
+		}
+		sig, err := s.dialSignaling(room)
+		if err != nil {
+			s.debugf("p2p: signaling reconnect attempt " + strconv.Itoa(attempt+1) + " failed: " + err.Error())
+			if backoff < 15*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		s.serveSignaling(sig, room)
+		s.debugf("p2p: signaling reconnected")
+		// The anchor may have moved while we had no way to report it.
+		s.refreshMapping()
+		s.mu.Lock()
+		peers := make([]string, 0, len(s.peers))
+		for idStr := range s.peers {
+			peers = append(peers, idStr)
+		}
+		s.mu.Unlock()
+		for _, idStr := range peers {
+			s.sendCandidateTo(idStr)
+		}
+		s.emit(EventStateChanged, "", []byte(StateConnected))
+		return
+	}
+	s.emit(EventError, "", []byte("signaling: reconnect failed; room membership is no longer being updated"))
+}
+
+// sendCandidateTo delivers our candidate to one peer without the join event that
+// onNewPeer emits -- used when the peer is already known and only the control
+// channel is new.
+func (s *Session) sendCandidateTo(idStr string) {
+	s.mu.Lock()
+	sig := s.sig
+	s.mu.Unlock()
+	if sig == nil {
+		return
+	}
+	c := *s.buildCandidate()
+	c.PeerID = idStr
+	_ = sig.Send(protocol.Message{
+		Type:      protocol.MsgCandidate,
+		PeerID:    s.id.String(),
+		Candidate: &c,
+	})
+}
+
+// run is the connection pipeline.
+func (s *Session) run(room string) {
+	// 1. Signaling handshake first. It assigns our peer id and virtual address, and
+	// it is what tells us which observation points this deployment actually publishes.
+	// Doing it before detection is the only way the server's STUN list can influence
+	// the very first NAT classification -- the one that decides the whole plan.
+	sig, err := s.dialSignaling(room)
+	if err != nil {
+		s.emit(EventError, "", []byte(err.Error()))
+		s.emit(EventStateChanged, "", []byte(StateFailed))
+		return
+	}
 	s.emit(EventStateChanged, "", []byte(StateConnecting))
 
 	// 2. NAT detection over our UDP socket, now carrying every observation point the
@@ -875,19 +996,7 @@ func (s *Session) run(room string) {
 		s.tunMu.Unlock()
 	}
 
-	sig.OnMessage = func(m protocol.Message) error {
-		return s.onSignaling(m)
-	}
-	sig.OnClose = func(err error) {
-		s.mu.Lock()
-		closed := s.closed
-		s.mu.Unlock()
-		if closed {
-			return
-		}
-		s.emit(EventError, "", []byte("signaling: connection closed ("+err.Error()+"); existing p2p links remain active"))
-	}
-	go sig.Run()
+	s.serveSignaling(sig, room)
 
 	// Session is now fully connected to the room: signaling is running,
 	// the mesh node exists and the punch engine is listening.
@@ -1305,14 +1414,7 @@ func (s *Session) onNewPeer(idStr string) {
 
 	s.emit(EventPeerJoined, vip, []byte(idStr))
 	// send our candidate to them
-	cand := s.buildCandidate()
-	c := *cand
-	c.PeerID = idStr
-	s.sig.Send(protocol.Message{
-		Type:      protocol.MsgCandidate,
-		PeerID:    s.id.String(),
-		Candidate: &c,
-	})
+	s.sendCandidateTo(idStr)
 }
 
 // onPeerCandidate feeds a received candidate into the punch engine and, when

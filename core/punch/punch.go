@@ -818,7 +818,14 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 
 		if time.Since(lastAnnounce) > 2*time.Second {
 			lastAnnounce = time.Now()
-			p.logf("peer %s: still probing %d target(s) (round %d)", id.String()[:8], len(eps), round)
+			if connected {
+				// A linked peer keeps probing for a better tier during the upgrade
+				// window. Calling that "still probing" reads like a failure on a
+				// link that is already carrying traffic.
+				p.logf("peer %s: probing %d better path(s) (round %d)", id.String()[:8], len(eps), round)
+			} else {
+				p.logf("peer %s: still probing %d target(s) (round %d)", id.String()[:8], len(eps), round)
+			}
 		}
 		select {
 		case <-p.done:
