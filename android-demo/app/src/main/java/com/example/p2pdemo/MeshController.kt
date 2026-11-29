@@ -370,9 +370,16 @@ class MeshController(context: Context) {
             setError("服务器地址和房间名都不能为空")
             return false
         }
+        // 启动时有三条路会同时要会话：Activity 的自动恢复、保活服务的恢复、VPN 服务的
+        // ACTION_START。谁先到谁干活，其余的让路——否则第二个会把刚建好的会话判成
+        // "参数已变更"拆掉重建，表现就是"刚进房间 9 秒又退出了"。
+        if (_state.value.busy || _state.value.phase == SessionPhase.Connecting) {
+            return false
+        }
         val existing = session
         if (existing != null && activeConfig != cfg) {
             log(LogKind.Info, "参数已变更，重建会话")
+            // 参数变更来自用户改配置，属于预期内重建。
             doSetTunnel(false)
             doDisconnect(stopSessionSvc = false)
         }
@@ -461,7 +468,7 @@ class MeshController(context: Context) {
         return null
     }
 
-    private fun doDisconnect(stopSessionSvc: Boolean = true) {
+    private fun doDisconnect(stopSessionSvc: Boolean = true, reason: String = "") {
         val s = session
         session = null
         activeConfig = null
@@ -481,7 +488,7 @@ class MeshController(context: Context) {
         if (stopSessionSvc) {
             MeshSessionService.stop(appContext)
         }
-        log(LogKind.Info, "已离开房间")
+        log(LogKind.Info, if (reason.isEmpty()) "已离开房间" else "已离开房间（$reason）")
     }
 
     // ---------- 隧道 ----------

@@ -131,6 +131,7 @@ type remote struct {
 	// confirmed is set only by a frame that arrived *through the data plane*: the
 	// one piece of evidence that proves the path works in both directions.
 	confirmed     bool
+	confirming    bool
 	bytesSent     uint64
 	bytesReceived uint64
 }
@@ -574,42 +575,52 @@ const confirmTag = "\x00p2p-confirm:"
 
 // handleConfirm consumes a confirmation frame and answers the first request.
 // Reports whether the payload was one, so user data stays untouched.
-func (s *Session) handleConfirm(src protocol.PeerID, payload []byte) bool {
+func (s *Session) handleConfirm(src net.IP, payload []byte) bool {
 	if !bytes.HasPrefix(payload, []byte(confirmTag)) {
 		return false
 	}
-	first := s.markConfirmed(src)
-	if first && len(payload) == len(confirmTag)+1 && payload[len(confirmTag)] == '?' {
-		s.mu.Lock()
-		var vip net.IP
-		if r := s.peers[src.String()]; r != nil {
-			vip = r.vip
+	s.mu.Lock()
+	var r *remote
+	for _, x := range s.peers {
+		if x.vip != nil && x.vip.Equal(src) {
+			r = x
+			break
 		}
-		s.mu.Unlock()
-		if vip != nil {
-			_ = s.sendToMesh(vip, []byte(confirmTag+"!"))
-		}
+	}
+	var vip net.IP
+	first := false
+	if r != nil {
+		first = !r.confirmed
+		r.confirmed = true
+		vip = r.vip
+	}
+	s.mu.Unlock()
+	// 认得出是确认帧就一定吞掉：哪怕对端还没登记，它也不是用户数据。
+	if first && vip != nil && len(payload) == len(confirmTag)+1 && payload[len(confirmTag)] == '?' {
+		_ = s.sendToMesh(vip, []byte(confirmTag+"!"))
 	}
 	return true
-}
-
-func (s *Session) markConfirmed(id protocol.PeerID) bool {
-	s.mu.Lock()
-	r := s.peers[id.String()]
-	if r == nil {
-		s.mu.Unlock()
-		return false
-	}
-	first := !r.confirmed
-	r.confirmed = true
-	s.mu.Unlock()
-	return first
 }
 
 // confirmLoop asks a freshly linked peer for two-way proof until an answer comes
 // back. One request every 1.5s for 15s rides out a path that is still settling, and
 // it stops the moment the peer confirms.
 func (s *Session) confirmLoop(id protocol.PeerID, vip net.IP) {
+	s.mu.Lock()
+	if r := s.peers[id.String()]; r == nil || r.confirming || r.confirmed {
+		s.mu.Unlock()
+		return
+	} else {
+		r.confirming = true
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if r := s.peers[id.String()]; r != nil {
+			r.confirming = false
+		}
+		s.mu.Unlock()
+	}()
 	req := []byte(confirmTag + "?")
 	for i := 0; i < 10; i++ {
 		s.mu.Lock()
@@ -626,6 +637,25 @@ func (s *Session) confirmLoop(id protocol.PeerID, vip net.IP) {
 		case <-time.After(1500 * time.Millisecond):
 		}
 	}
+	// 15 秒都没等到数据面回帧：这条"已连通"只是单向的。按未连通处理，让引擎重新搜，
+	// 并摘掉 mesh 里那条死链——否则界面会一直挂着一个并不通的"直连"，而另一台已经
+	// 把它标成打洞中，两边继续各说各话。
+	s.mu.Lock()
+	r := s.peers[id.String()]
+	if r == nil || r.confirmed || s.closed {
+		s.mu.Unlock()
+		return
+	}
+	r.connected = false
+	info := r.info
+	s.mu.Unlock()
+	if ph := s.ph; ph != nil {
+		ph.UpdatePeer(id, info)
+	}
+	if m := s.mesh; m != nil {
+		m.RemoveLink(id)
+	}
+	s.sendPunchSync(id)
 }
 
 // openInbound decrypts an end-to-end encrypted payload received from src.
@@ -917,6 +947,11 @@ func (s *Session) run(room string) {
 		if payload == nil {
 			return nil
 		}
+		// 确认帧在 mesh 解包之后才认：sendToMesh 套的那层路由头会让前缀检查失效，
+		// 拦截放在这里，既不会把帧当聊天消息，也不影响用户数据。
+		if s.handleConfirm(src, payload) {
+			return nil
+		}
 		s.mu.Lock()
 		ls := s.localStack
 		s.mu.Unlock()
@@ -1024,9 +1059,6 @@ func (s *Session) run(room string) {
 				return nil
 			}
 			payload = dec
-		}
-		if s.handleConfirm(src, payload) {
-			return nil
 		}
 		s.mu.Lock()
 		if r := s.peers[src.String()]; r != nil {
