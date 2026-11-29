@@ -124,6 +124,9 @@ type Punch struct {
 	sendMu   sync.Mutex
 	nextSlot time.Time
 	slotPace time.Duration
+	// symPunchMu serialises birthday sprays across the peers of one engine: see
+	// trySymPunch.
+	symPunchMu sync.Mutex
 }
 
 type sendItem struct {
@@ -613,6 +616,55 @@ func escalateStage(elapsed, window time.Duration) int {
 	}
 }
 
+// sprayCopies is how many probes to send at each sprayed port. EasyTier sends
+// three per destination port (udp/server.rs:853) rather than one: the NAT session
+// cost is the same -- the mapping already exists after the first packet -- while
+// the chance of one arriving triples. Under a fixed packets-per-second ceiling that
+// trade means roughly a third as many *new* destination ports per second, which is
+// the quantity a home router's conntrack table actually runs out of.
+const sprayCopies = 3
+
+// punchBackoff is the interval between spray rounds while a peer stays unreachable.
+// The table is EasyTier's (connectivity/hole_punch/policy.rs:17-33): deepen on a
+// round that produced nothing, so a hopeless link costs almost no traffic, and
+// reset to the front as soon as anything arrives, so a live exchange is never
+// slowed down.
+//
+// Without this the loop sprays at full rate indefinitely, which is what saturated
+// the home router tonight: with the app hunting, ICMP to the server measured 33%
+// loss at 932ms average and STUN got no reply at all; stop the app and the same
+// link returns to 0% loss at 33ms.
+var punchBackoff = []time.Duration{
+	time.Second, time.Second, 2 * time.Second, 4 * time.Second, 4 * time.Second,
+	8 * time.Second, 8 * time.Second, 16 * time.Second, 64 * time.Second,
+}
+
+func punchBackoffFor(deep int) time.Duration {
+	if deep < 0 {
+		deep = 0
+	}
+	if deep >= len(punchBackoff) {
+		return punchBackoff[len(punchBackoff)-1]
+	}
+	return punchBackoff[deep]
+}
+
+// trySymPunch takes the engine-wide right to run a birthday spray.
+//
+// Only one peer may spray at a time. The quantity a home router or a CGNAT runs
+// out of first is *new mappings per second*, not bandwidth, and two peers spraying
+// in parallel double it while each individual round still looks unhurried -- the
+// shared packets-per-second budget added tonight does not fix that, it only splits
+// the same overload in two. A peer that cannot take the lock skips its round
+// instead of queueing, exactly as EasyTier returns busy_signal_error on a failed
+// try_lock (udp/server.rs:306-332).
+func (p *Punch) trySymPunch() (func(), bool) {
+	if !p.symPunchMu.TryLock() {
+		return nil, false
+	}
+	return p.symPunchMu.Unlock, true
+}
+
 // probeLoop probes all targets for one peer until connected or the peer's
 // generation is replaced/removed.
 func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
@@ -665,6 +717,9 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 	start := time.Now()
 	lastAnnounce := time.Time{}
 	round := 0
+	// deep indexes punchBackoff: how many consecutive spray rounds produced no
+	// inbound packet at all.
+	deep := 0
 	// Fail-safe escalation. A cellular symmetric NAT is flakily classified as
 	// cone on real networks (the second-destination probe sometimes repeats the
 	// mapping), and a "cone" verdict gives the peer only a single public probe
@@ -780,26 +835,81 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 				wait = upgradeProbeInterval
 			}
 		}
-		for _, ep := range eps {
-			if p.stopped() {
-				return
+		// One spray at a time across the engine's peers; a peer that loses the race
+		// skips this round rather than adding its mapping requests on top.
+		var release func()
+		sendRound := true
+		if spraying && !upgrading {
+			rel, ok := p.trySymPunch()
+			if !ok {
+				sendRound = false
+			} else {
+				release = rel
 			}
-			select {
-			case <-stop:
-				return
-			default:
+		}
+		cur := p.peer(id)
+		cur.mu.Lock()
+		sawBefore := cur.lastSeen
+		cur.mu.Unlock()
+
+		if sendRound {
+			for _, ep := range eps {
+				if p.stopped() {
+					return
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				// Staggered plant refresh -- see probeDeferred.
+				if probeDeferred(ep, round) {
+					continue
+				}
+				copies := 1
+				if ep.Kind == "spray" {
+					copies = sprayCopies
+				}
+				for c := 0; c < copies; c++ {
+					// Rate-limit the sweep: take this probe's slot in the engine-wide
+					// budget, so peers probing at the same time split one ceiling
+					// instead of each running at full rate.
+					if !p.sendTurn(stop) {
+						if release != nil {
+							release()
+						}
+						return
+					}
+					p.sendProbe(ps, ep)
+				}
 			}
-			// Staggered plant refresh -- see probeDeferred.
-			if probeDeferred(ep, round) {
-				continue
+		}
+		if release != nil {
+			release()
+		}
+
+		// Deepen the backoff only when the round proved the link is silent. Any
+		// inbound packet resets it, so a peer that is answering keeps being probed
+		// at full speed.
+		if spraying {
+			if fixed := cfg.ProbeBackoffMs; fixed > 0 {
+				// Simulations have no router to protect; they pin the interval and
+				// keep the backoff out of the measurement.
+				wait = time.Duration(fixed) * time.Millisecond
+			} else {
+				cur = p.peer(id)
+				cur.mu.Lock()
+				sawAfter := cur.lastSeen
+				cur.mu.Unlock()
+				if sawAfter.After(sawBefore) {
+					deep = 0
+				} else {
+					deep++
+				}
+				if d := punchBackoffFor(deep); d > wait {
+					wait = d
+				}
 			}
-			// Rate-limit the sweep: take this probe's slot in the engine-wide
-			// budget, so peers probing at the same time split one ceiling instead
-			// of each running at full rate.
-			if !p.sendTurn(stop) {
-				return
-			}
-			p.sendProbe(ps, ep)
 		}
 		round++
 		// periodic activity heartbeat

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.35 (2026-11-29)
+- **打洞不再把自己的链路打瘫**（真机实测的闭环：app 在 hunt 时，同一条家宽链路 ICMP 到服务器 **33% 丢包、avg 932ms**、`nat-check` 直接 `stun: no response`；把 app 停掉，同一条链路 **0% 丢包、avg 33.5ms**、STUN 正常。服务器侧 load 0.04、UDP 在听、同 household 的 PC 走有线一切正常 —— 所以堵点在客户端的喷射本身）。病根是**每秒新建 NAT 会话数**而不是带宽：每包打向不同目的端口 = 每秒向路由器/CGNAT 要 1500 次新映射。按 EasyTier 源码逐条对齐三件事（数值直接抄，不自己拍）：
+  - **同一引擎同时只允许一场对称喷射**：`Punch.trySymPunch()` 用 `sync.Mutex.TryLock()`，抢不到就**跳过本轮**而不是排队（对齐 `udp/server.rs:306-332` 的 `try_lock` + `busy_signal_error`）。此前我 v0.29 做的"共享 pps 预算"只是把同一份过载对半分，两个 peer 仍在同时申请映射 —— 文档 §124 早就点出"不允许并发比允许但均分更贴合这个约束"，这次是被实测证实。
+  - **失败退避表 `[1,1,2,4,4,8,8,16,64]s`**（`policy.rs:17-33`）：本轮没有任何入包就把档位加深，收到任何包立刻归零回到全速。稳态从"恒速猛灌几分钟"变成最长 64 秒一轮。仿真通过新增的 `Config.ProbeBackoffMs` 显式关掉这条（它保护的是物理设备，仿真里没有），与既有的 `PunchPPS: 1000000` 同一惯例。
+  - **每个目的端口发 3 包**（`udp/server.rs:853`）：映射在第一个包之后就存在了，第 2/3 包不增加 conntrack 成本却把到达概率提到三倍；在固定 pps 天花板下等效于把"新端口数/秒"降到约 1/3。
+  - **明确放弃的一条**：EasyTier 的预算随轮次衰减 `max_k2*(2/round)`（下限 180）我先试过，`TestNat34AnnouncedPoolRescues*` 与两个 NAT44 用例立刻挂 —— 那正是"未采样出口 IP"兜底所依赖的覆盖面，衰减与我们的验收目标冲突；拥塞已由上面三条解决，故撤掉。EasyTier 能这么干是因为它永不放弃且靠 64s 退避摊薄，我们的场景里这条不划算。
+- 测试：`TestTrySymPunchAllowsOneSprayAtATime`（8 个竞争者，实测最大并发数必须为 1）、`TestPunchBackoffDeepensAndSaturates`（表单调不减、饱和在 64s、负数钳到头部）、`TestSprayCopiesAreThreePerPort`。全量 `go test ./...` exit 0（11 包；`core/punch` 因每端口 3 包从 206s 涨到 290s，属预期）。
+
+
 ## v0.34 (2026-11-29)
 - **信令通道断掉之后终于有人重连了**（真机日志逼出来的：`10:54:27 ERR signaling: connection closed (read tcp 10.122.47.207:37022->175.178.155.56:8080: read: software caused connection abort); existing p2p links remain active`）。代码事实是：`signaling.Client.Run()` 读出错就 `Close()` → 回调 → `return`，**从不重拨**；SDK 的 `OnClose` 只发一条错误事件；app 的自动重连只认**物理网络变化**。所以"TCP 在还活着的链路上断了"这个组合两层都不管，而它偏偏最隐蔽——数据面照常通，于是：成员列表冻结、我刚上线的"心跳带回权威快照"失效、新成员永远发现不了、`MsgPunchSync` 送不出去，同时服务器 30s 后把这台回收、app 却仍显示"会话在线"。这正是我们花两轮消除的"视图不一致"，只是这次起因换了。改法：`reconnectSignaling` 带退避（1s 起、翻倍、上限 15s、共 6 次）重拨，**重拨时带上同一个 `device_id`**，所以服务器把同一个成员槽和同一个虚拟 IP 交还、对端已有路由不作废；成功后 `refreshMapping()`（网络可能已经变了）、对每个已知 peer 重发候选、重新置 `StateConnected`。`reconnecting atomic.Bool` 保证一轮只有一个循环（每次失败读都会触发 OnClose，否则会堆出几十个重连协程），且守卫会释放——第二次断线同样能恢复。顺带把 `dialSignaling`/`serveSignaling`/`sendCandidateTo` 抽出来复用，首连与重连不可能对"新会话该设哪些字段"理解不一致；重构过程中漏删的一个 `s.mu.Unlock()` 被新测试当场炸出来（`sync: unlock of unlocked mutex`），说明测试确实在跑真路径。回归 `TestSignalingReconnectsAfterTheChannelDies`（关掉活客户端→必须装上新连接、VIP 不变、守卫释放、第二次断线也能恢复）与 `TestReconnectKeepsTheSameMemberSlot`；对照实验把 `go s.reconnectSignaling(room)` 摘掉，前者立刻 FAIL 且报错文本就是现场症状：`the control channel was never re-established after it closed`。
 - **已连通的 peer 不再打「still probing」**：那行心跳日志（`punch.go` 的 announce）没有 `connected` 门控，所以在 3 秒升级窗口里，一条已经承载流量的链路每 2 秒被播报一次"still probing 257 target(s)"，紧接着 `round 25` 又只剩 `1 target`——现场读起来就像"没打通"。现在按状态分开措辞：未连通仍是 `still probing N target(s)`，已连通则 `probing N better path(s)`，说的就是升级窗口在做的事。

@@ -247,10 +247,10 @@ func runNat34With(t *testing.T, poolIP []string, includeEgress bool, announced *
 	id4, id3 := protocol.NewPeerID(), protocol.NewPeerID()
 
 	ph4 := New(p4[0], id4, NATInfo{Type: stun.NatSymmetric, PublicAddr: adv4},
-		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
+		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
 	ph4.Conns = asPC(p4)
 	ph3 := New(p3[0], id3, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: adv3},
-		Config{PredictionSockets: 1, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
+		Config{PredictionSockets: 1, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
 	ph3.Conns = asPC(p3)
 	ph4.Start()
 	ph3.Start()
@@ -440,7 +440,7 @@ func runNat44(t *testing.T, poolA, poolB []string, announceA, announceB *net.IPN
 	advB := pB[0].n.external(0, srv)
 
 	idA, idB := protocol.NewPeerID(), protocol.NewPeerID()
-	cfg := Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000}
+	cfg := Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000}
 
 	phA := New(pA[0], idA, NATInfo{Type: stun.NatSymmetric, PublicAddr: advA}, cfg)
 	phA.Conns = asPC(pA)
@@ -559,10 +559,10 @@ func TestNat34EscalatesMisdetectedCone(t *testing.T) {
 
 	id4, id3 := protocol.NewPeerID(), protocol.NewPeerID()
 	ph4 := New(p4[0], id4, NATInfo{Type: stun.NatSymmetric, PublicAddr: adv4},
-		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
+		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
 	ph4.Conns = asPC(p4)
 	ph3 := New(p3[0], id3, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: adv3},
-		Config{PredictionSockets: 1, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: 1500})
+		Config{PredictionSockets: 1, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: 1500})
 	ph3.Conns = asPC(p3)
 	ph4.Start()
 	ph3.Start()
@@ -623,10 +623,10 @@ func TestNat34EscalatePlusPoolRescuesRotating(t *testing.T) {
 
 	id4, id3 := protocol.NewPeerID(), protocol.NewPeerID()
 	ph4 := New(p4[0], id4, NATInfo{Type: stun.NatSymmetric, PublicAddr: adv4},
-		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
+		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
 	ph4.Conns = asPC(p4)
 	ph3 := New(p3[0], id3, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: adv3},
-		Config{PredictionSockets: 1, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: 1500})
+		Config{PredictionSockets: 1, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: 1500})
 	ph3.Conns = asPC(p3)
 	ph4.Start()
 	ph3.Start()
@@ -682,10 +682,10 @@ func TestNat34SelfMisdetectedConeEscalatesPlant(t *testing.T) {
 	id4, id3 := protocol.NewPeerID(), protocol.NewPeerID()
 	// ph4 = the symmetric host, but its my-info CLAIMS cone (self-misdetection).
 	ph4 := New(p4[0], id4, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: adv4},
-		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: 1500})
+		Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: 1500})
 	ph4.Conns = asPC(p4)
 	ph3 := New(p3[0], id3, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: adv3},
-		Config{PredictionSockets: 1, SymmetricSpray: 1024, ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
+		Config{PredictionSockets: 1, SymmetricSpray: 1024, ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000})
 	ph3.Conns = asPC(p3)
 	ph4.Start()
 	ph3.Start()

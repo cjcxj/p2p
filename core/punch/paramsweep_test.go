@@ -63,13 +63,13 @@ func sweepOne(t *testing.T, p sweepParams, budget time.Duration) time.Duration {
 	id4, id3 := protocol.NewPeerID(), protocol.NewPeerID()
 	ph4 := New(p4[0], id4, NATInfo{Type: stun.NatSymmetric, PublicAddr: adv4}, Config{
 		PredictionSockets: p.sockets, PeerPortOffset: 2, SymmetricSpray: p.spray,
-		ProbeIntervalMs: p.probeMs, PunchTimeoutMs: 9000, PunchPPS: 1000000,
+		ProbeIntervalMs: p.probeMs, PunchTimeoutMs: 9000, PunchPPS: 1000000, ProbeBackoffMs: 1,
 		EscalateAfterMs: p.escalateMs, SprayIPMax: p.sprayIPMax,
 	})
 	ph4.Conns = asPC(p4)
 	ph3 := New(p3[0], id3, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: adv3}, Config{
 		PredictionSockets: 1, SymmetricSpray: p.spray, ProbeIntervalMs: p.probeMs,
-		PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: p.escalateMs, SprayIPMax: p.sprayIPMax,
+		PunchTimeoutMs: 9000, PunchPPS: 1000000, ProbeBackoffMs: 1, EscalateAfterMs: p.escalateMs, SprayIPMax: p.sprayIPMax,
 	})
 	ph3.Conns = asPC(p3)
 	ph4.Start()
@@ -110,7 +110,7 @@ func sweepHardOnHard(t *testing.T, p sweepParams, budget time.Duration) time.Dur
 	advA := &net.UDPAddr{IP: net.ParseIP(poolA[0]).To4(), Port: 6000}
 	advB := &net.UDPAddr{IP: net.ParseIP(poolB[0]).To4(), Port: 6001}
 	cfg := Config{PredictionSockets: p.sockets, PeerPortOffset: 2, SymmetricSpray: p.spray,
-		ProbeIntervalMs: p.probeMs, PunchTimeoutMs: 9000, PunchPPS: 1000000,
+		ProbeIntervalMs: p.probeMs, PunchTimeoutMs: 9000, PunchPPS: 1000000, ProbeBackoffMs: 1,
 		EscalateAfterMs: p.escalateMs, SprayIPMax: p.sprayIPMax}
 	pa := New(a[0], idA, NATInfo{Type: stun.NatSymmetric, PublicAddr: advA}, cfg)
 	pa.Conns = asPC(a)
@@ -167,12 +167,12 @@ func sweepNoPool(t *testing.T, p sweepParams, budget time.Duration) time.Duratio
 	id4, id3 := protocol.NewPeerID(), protocol.NewPeerID()
 	ph4 := New(p4[0], id4, NATInfo{Type: stun.NatSymmetric, PublicAddr: adv4}, Config{
 		PredictionSockets: p.sockets, PeerPortOffset: 2, SymmetricSpray: p.spray,
-		ProbeIntervalMs: p.probeMs, PunchTimeoutMs: 9000, PunchPPS: 1000000,
+		ProbeIntervalMs: p.probeMs, PunchTimeoutMs: 9000, PunchPPS: 1000000, ProbeBackoffMs: 1,
 		EscalateAfterMs: p.escalateMs, SprayIPMax: p.sprayIPMax})
 	ph4.Conns = asPC(p4)
 	ph3 := New(p3[0], id3, NATInfo{Type: stun.NatPortRestrictedCone, PublicAddr: adv3}, Config{
 		PredictionSockets: 1, SymmetricSpray: p.spray, ProbeIntervalMs: p.probeMs,
-		PunchTimeoutMs: 9000, PunchPPS: 1000000, EscalateAfterMs: p.escalateMs, SprayIPMax: p.sprayIPMax})
+		PunchTimeoutMs: 9000, PunchPPS: 1000000, ProbeBackoffMs: 1, EscalateAfterMs: p.escalateMs, SprayIPMax: p.sprayIPMax})
 	ph3.Conns = asPC(p3)
 	ph4.Start()
 	ph3.Start()

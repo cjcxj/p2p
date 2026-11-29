@@ -345,6 +345,13 @@ type Config struct {
 	// symmetric CGNAT being flakily classified as cone, which otherwise strands
 	// the link on a single public probe that never re-rolls. 0 = 2000ms.
 	EscalateAfterMs int
+	// ProbeBackoffMs overrides the inter-round backoff table with a fixed
+	// interval. 0 (production) uses punchBackoff, which deepens while a peer stays
+	// silent so a hopeless link stops saturating the router's NAT. Simulations set
+	// this to 1 to stay fast and deterministic, exactly as they set PunchPPS far
+	// above any real rate to disable pacing: the backoff is a guard for physical
+	// equipment, and a simulation has none.
+	ProbeBackoffMs int
 	// OnLog, when set, receives verbose hole-punching flow messages.
 	OnLog func(format string, args ...interface{})
 }

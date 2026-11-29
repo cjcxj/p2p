@@ -278,7 +278,7 @@ func TestLiveUpgradeToHigherTierThenNoDowngrade(t *testing.T) {
 	open := time.Now().Add(400 * time.Millisecond)
 	idA, idB := protocol.NewPeerID(), protocol.NewPeerID()
 	addr := func(c *net.UDPConn) *net.UDPAddr { return c.LocalAddr().(*net.UDPAddr) }
-	cfg := Config{ProbeIntervalMs: 20, PunchTimeoutMs: 8000, PunchPPS: 20000}
+	cfg := Config{ProbeIntervalMs: 20, PunchTimeoutMs: 8000, PunchPPS: 20000, ProbeBackoffMs: 1}
 
 	pA := New(lowA, idA, NATInfo{Type: stun.NatOpen, PublicAddr: addr(lowA), IPv6Addr: addr(highA)}, cfg)
 	pA.Conns = []net.PacketConn{lowA}

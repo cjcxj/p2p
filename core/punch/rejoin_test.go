@@ -54,9 +54,9 @@ func endpointOf(p *Punch, id protocol.PeerID) string {
 func TestNat34RejoinRepunchesAfterPeerRestart(t *testing.T) {
 	in := &internet{owner: map[string]*nat{}}
 	hard := Config{PredictionSockets: 8, PeerPortOffset: 2, SymmetricSpray: 512,
-		ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000}
+		ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000}
 	soft := Config{PredictionSockets: 1, SymmetricSpray: 512,
-		ProbeIntervalMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000}
+		ProbeIntervalMs: 1, ProbeBackoffMs: 1, PunchTimeoutMs: 9000, PunchPPS: 1000000}
 
 	id4, id3 := protocol.NewPeerID(), protocol.NewPeerID()
 	adv3 := &net.UDPAddr{IP: net.ParseIP("127.9.0.3").To4(), Port: 40000}
