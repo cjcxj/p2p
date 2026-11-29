@@ -23,11 +23,28 @@ import p2p.SocketProtector
 import java.util.UUID
 
 /**
+ * 切网之后到底要不要拆掉整段会话。默认**不拆**，而且要给出证据才拆：
+ *
+ * - 套接字没 bind 到 Network 句柄，新默认网卡一确立，同一个套接字就从新地址发包，
+ *   所以「网卡换了」本身不构成重建理由；
+ * - 过期的只是「别人以为我们在哪」这份知识，`Session.refreshNetwork()` 已经补上了；
+ * - 信令真死了，SDK 自己会带同一个 `device_id` 重连，服务器打的是 resumed——成员槽和
+ *   虚拟 IP 都不变，别的节点看不见这次抖动。
+ *
+ * 于是只剩两种值得重建的时刻：状态机已经不连着（[connected] 假），或者 SDK 的重连周期
+ * 彻底放弃（[controlAlive] 假——房间视图就此冻结，只有重建会话能救）。[busy] 时不动手，
+ * 免得和用户手点的重连打架。
+ */
+internal fun needsSessionRebuild(connected: Boolean, controlAlive: Boolean, busy: Boolean): Boolean =
+    (!connected || !controlAlive) && !busy
+
+/**
  * 全应用唯一的组网会话控制器。
  *
  * - 会话级灭屏保活由 [MeshSessionService] 承担（无论虚拟网卡是否开启都会持有 WakeLock）。
  * - 虚拟网卡能力由 [MeshVpnService] 通过 [VpnBridge] 借出；关闭网卡时只停 VPN 服务，不释放会话保活。
- * - [NetworkMonitor] 监听物理网络切换（Wi-Fi <-> 移动数据），刷新底层网络并在启用时防抖重连。
+ * - [NetworkMonitor] 只报默认网络的变化：变了就重测公网映射并通告给每个节点，
+ *   只有连状态机和信令重连都救不回来时才重建整段会话（见 [needsSessionRebuild]）。
  */
 class MeshController(context: Context) {
 
@@ -71,8 +88,8 @@ class MeshController(context: Context) {
     /** 上一次因为网络回调重建会话的时刻（单调钟），用来压掉无线电抖动引发的连拆。 */
     private var lastNetworkRebuildAt = 0L
 
-    private val networkMonitor = NetworkMonitor(appContext) { prev, next, rebuild ->
-        onPhysicalNetworkChanged(prev, next, rebuild)
+    private val networkMonitor = NetworkMonitor(appContext) { prev, next ->
+        onPhysicalNetworkChanged(prev, next)
     }
 
     private val protector = SocketProtector { fd -> VpnBridge.protect(fd) }
@@ -307,45 +324,41 @@ class MeshController(context: Context) {
 
     // ---------- 物理网络切换 ----------
 
-    private fun onPhysicalNetworkChanged(prev: String, next: String, rebuild: Boolean) {
+    private fun onPhysicalNetworkChanged(prev: String, next: String) {
         updateState { copy(networkLabel = next) }
         log(LogKind.Info, "物理网络变化：$prev -> $next")
         if (_state.value.tunnel == TunnelPhase.On) {
             VpnBridge.refreshUnderlyingNetworks()
         }
-        if (!rebuild) {
-            return
-        }
         val st = _state.value
         val cfg = activeConfig ?: st.config
-        if (!st.hasSession || !cfg.autoReconnectOnNetworkChange) {
+        if (!st.hasSession || !cfg.autoReconnectOnNetworkChange || next == NetworkMonitor.OFFLINE) {
             return
         }
-        // 到这里说明判定认为会话真的没了承载网卡。重建会扔掉 WG 密钥、信令 TCP 和已经
-        // 打好的洞，房间里每个节点都得跟着重打一遍，所以不能便宜：无线电抖成方波时
-        // （灭屏省电、双卡来回切）30 秒内只拆一次，后面的判定只记账不动作。
-        val now = SystemClock.elapsedRealtime()
-        if (lastNetworkRebuildAt != 0L && now - lastNetworkRebuildAt < REBUILD_MIN_INTERVAL_MS) {
-            log(LogKind.Info, "判定需要重建会话，但 ${REBUILD_MIN_INTERVAL_MS / 1000} 秒内刚重建过，本次不再拆链")
-            return
-        }
-        lastNetworkRebuildAt = now
+        // 换网卡**不是**换会话。套接字从没 bind 到具体的 Network 句柄，新的默认网卡一确立，
+        // 同一个套接字就从新地址发包了；会过期的只有「别人以为我们在哪」这一份知识，所以
+        // 该做的是重测映射 + 通告，而不是 leave + 重新入房（后者会让服务器记一对 joined/left，
+        // 房间里每个节点都得为了这一台手机的省电策略重打一遍洞）。
+        scope.launch { runCatching { session?.refreshNetwork() } }
+        // 兜底要等证据：给 SDK 的重连（带 device_id，服务器打 resumed、VIP 不变）留出时间，
+        // 只有信令确实没救回来才重建整段会话。
         networkReconnectJob?.cancel()
         networkReconnectJob = scope.launch {
-            // Release the room slot now, while the old interface may still carry a
-            // packet. Waiting for the settle window first means the TCP close
-            // happens after the path is gone: no FIN reaches the server, so this
-            // device stays a member (holding its virtual address) until the idle
-            // reap -- that residue is the phantom node clients disagree about.
-            lifecycle.withLock {
-                if (session != null) doDisconnect(stopSessionSvc = false)
+            delay(REBUILD_CHECK_MS)
+            val st = _state.value
+            val alive = runCatching { session?.signalingAlive() ?: false }.getOrDefault(false)
+            if (!needsSessionRebuild(st.phase == SessionPhase.Connected, alive, st.busy)) {
+                log(LogKind.Info, "切换后会话仍然可用，保留现有直连不重建")
+                return@launch
             }
-            // Wi-Fi <-> 移动数据切换常伴随短暂并发期，等 2 秒稳定后再重建套接字。
-            delay(NETWORK_SETTLE_MS)
-            if (networkMonitor.currentLabel() != "离线") {
-                log(LogKind.Info, "网络已切换至 $next，自动重建会话保持直连…")
-                reconnect()
+            val now = SystemClock.elapsedRealtime()
+            if (lastNetworkRebuildAt != 0L && now - lastNetworkRebuildAt < REBUILD_MIN_INTERVAL_MS) {
+                log(LogKind.Info, "信令未恢复，但 ${REBUILD_MIN_INTERVAL_MS / 1000} 秒内刚重建过，本次再等一轮")
+                return@launch
             }
+            lastNetworkRebuildAt = now
+            log(LogKind.Info, "切换后信令也没能恢复，重建会话…")
+            reconnect()
         }
     }
 
@@ -363,12 +376,6 @@ class MeshController(context: Context) {
             doDisconnect(stopSessionSvc = false)
         }
         val s = session ?: createSession(cfg) ?: return false
-        // 从这一刻起，网络回调要有「会话骑在哪张网卡上」的基准，否则只能靠偏好标签
-        // 猜，而标签是会被灭屏省电刷新的。
-        val carrier = networkMonitor.bindSession()
-        if (carrier == null) {
-            log(LogKind.Info, "暂时认不出会话承载在哪张网卡（虚拟网卡在场且有多张网络），切网自动重建先不生效")
-        }
         if (_state.value.phase == SessionPhase.Connected && _state.value.localIp.isNotEmpty()) {
             MeshSessionService.start(appContext)
             return true
@@ -455,8 +462,6 @@ class MeshController(context: Context) {
         val s = session
         session = null
         activeConfig = null
-        // 会话一没，网络回调就没有可拆的东西了；留着基准会让下一次回调凭空重连。
-        networkMonitor.unbindSession()
         stopEcho()
         s?.disconnect()
         updateState {
@@ -727,7 +732,8 @@ class MeshController(context: Context) {
         private const val VIP_POLL_MS = 150L
         private const val BRIDGE_TIMEOUT_MS = 2_000L
         private const val BRIDGE_POLL_MS = 100L
-        private const val NETWORK_SETTLE_MS = 2_000L
+        // SDK 一轮信令重连最长约 45 秒（1+2+4+8+15+15），兜底要等它先跑完。
+        private const val REBUILD_CHECK_MS = 60_000L
         private const val REBUILD_MIN_INTERVAL_MS = 30_000L
         private const val MAX_LOGS = 400
         private const val MAX_MESSAGES = 200
