@@ -388,3 +388,84 @@ func TestCandidateStillMeansRestart(t *testing.T) {
 		t.Fatal("AddPeer no longer resets a restarted peer's verdict")
 	}
 }
+
+// 同一局域网不该打洞：对面就在一个接入点下面，每一条公网腿都是"出门又回来"的包，
+// 还逼路由器为它保留映射。只留 lan + 一个 public 兜底（私有地址过期时用），
+// 其余腿一条都不发。这就是日志里那条 `target kind=public/upnp` 的来源。
+func TestSameLanPlansNoPunchLegs(t *testing.T) {
+	lan := &net.IPNet{IP: net.ParseIP("192.168.123.0").To4(), Mask: net.CIDRMask(24, 32)}
+	my := NATInfo{
+		Type:         stun.NatPortRestrictedCone,
+		PrivateAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.123.95").To4(), Port: 30000},
+		PrivateCIDRs: []*net.IPNet{lan},
+		PublicAddr:   &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7516},
+	}
+	peer := NATInfo{
+		Type:         stun.NatPortRestrictedCone,
+		PublicAddr:   &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7520},
+		PrivateAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.123.160").To4(), Port: 30000},
+		PrivateCIDRs: []*net.IPNet{lan},
+		UPnPAddr:     &net.UDPAddr{IP: net.ParseIP("192.168.10.184").To4(), Port: 30000},
+	}
+	var kinds []string
+	for _, e := range planTargets(my, peer, Config{EnableLAN: true, PredictionSockets: 8, SymmetricSpray: 512}, 0) {
+		kinds = append(kinds, e.Kind)
+	}
+	want := []string{"lan", "public"}
+	if len(kinds) != len(want) {
+		t.Fatalf("plan kinds = %v, want exactly %v on a shared LAN", kinds, want)
+	}
+	for i := range want {
+		if kinds[i] != want[i] {
+			t.Fatalf("plan kinds = %v, want %v", kinds, want)
+		}
+	}
+}
+
+// 同 LAN 的快捷路不能把 hunt 困死：一旦升级把对端按对称处理，完整计划必须回来。
+func TestEscalationRestoresTheFullPlanOnTheSameLan(t *testing.T) {
+	lan := &net.IPNet{IP: net.ParseIP("192.168.123.0").To4(), Mask: net.CIDRMask(24, 32)}
+	my := NATInfo{
+		Type:         stun.NatPortRestrictedCone,
+		PrivateAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.123.95").To4(), Port: 30000},
+		PrivateCIDRs: []*net.IPNet{lan},
+		PublicAddr:   &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7516},
+	}
+	peer := NATInfo{
+		Type:         stun.NatSymmetric, // 升级后的重判结果
+		PublicAddr:   &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7520},
+		PrivateAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.123.160").To4(), Port: 30000},
+		PrivateCIDRs: []*net.IPNet{lan},
+	}
+	hasSpray := false
+	n := 0
+	for _, e := range planTargets(my, peer, Config{EnableLAN: true, PredictionSockets: 8, SymmetricSpray: 512}, 1) {
+		n++
+		if e.Kind == "spray" {
+			hasSpray = true
+		}
+	}
+	if !hasSpray || n <= 2 {
+		t.Fatalf("escalated plan has %d targets, spray=%v; the LAN shortcut must switch off after escalation", n, hasSpray)
+	}
+}
+
+// 私有段的 UPnP 地址不是网关映射，是上一张网络的残影（现场：192.168.10.184）。
+func TestPrivateUPnPMappingIsNotATarget(t *testing.T) {
+	my := NATInfo{
+		Type:        stun.NatPortRestrictedCone,
+		PrivateAddr: &net.UDPAddr{IP: net.ParseIP("192.168.123.95").To4(), Port: 30000},
+		PublicAddr:  &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7516},
+	}
+	peer := NATInfo{
+		Type:        stun.NatPortRestrictedCone,
+		PublicAddr:  &net.UDPAddr{IP: net.ParseIP("8.8.8.8").To4(), Port: 7520},
+		PrivateAddr: &net.UDPAddr{IP: net.ParseIP("192.168.10.30").To4(), Port: 30000},
+		UPnPAddr:    &net.UDPAddr{IP: net.ParseIP("192.168.10.184").To4(), Port: 30000},
+	}
+	for _, e := range planTargets(my, peer, Config{EnableLAN: true}, 0) {
+		if e.Kind == "upnp" {
+			t.Fatalf("planned a private UPnP mapping as a target: %s", e.Addr)
+		}
+	}
+}

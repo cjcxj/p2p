@@ -391,6 +391,20 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 		}
 	}
 
+	// Same LAN means no punching. The peer is one hop away, and every public
+	// target planned here is a packet that leaves the house only to come back --
+	// plus a NAT mapping the router has to keep for it. Keep the plain public
+	// address as the single fallback for a stale private address (an access point
+	// that changed subnets, a host that moved), and let escalation take over if
+	// that probe also comes back empty: escalation forces the peer to symmetric,
+	// which switches the shortcut off and restores the full plan.
+	if len(eps) > 0 && !isHardNAT(peer.Type) && !isHardNAT(my.Type) {
+		if peer.PublicAddr != nil {
+			eps = append(eps, Endpoint{Addr: peer.PublicAddr, Kind: "public", Order: order})
+		}
+		return eps
+	}
+
 	// Direct IPv6: both sides globally reachable on v6 means the IPv4 CGNAT is
 	// irrelevant. Sent on the dual-stack socket (-1), since the IPv4 pool cannot
 	// carry it.
@@ -408,8 +422,12 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 
 	// A gateway-mapped address is the one peer-side target that needs no guess:
 	// the peer's router forwards it to the peer before the peer has sent us
-	// anything, so it is aimed at directly, ahead of the port bets.
-	if peer.UPnPAddr != nil {
+	// anything, so it is aimed at directly, ahead of the port bets. A *private*
+	// one is not a gateway mapping at all -- it is a stale announcement from the
+	// network the peer used to be on (a previous router's address), and firing at
+	// it every round only ever yields silence. If the peer really is next to us,
+	// its own private address is already a lan target.
+	if peer.UPnPAddr != nil && peer.UPnPAddr.IP != nil && !peer.UPnPAddr.IP.IsPrivate() {
 		eps = append(eps, Endpoint{Addr: peer.UPnPAddr, Kind: "upnp", Order: order, Socket: 0})
 		order++
 	}
