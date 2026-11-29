@@ -436,8 +436,10 @@ func (p *Punch) Connected(id protocol.PeerID) (bool, string) {
 // SendWireGuard writes an outbound WireGuard datagram to dst through the socket
 // that actually punched the peer owning that endpoint, so the frame shares the
 // peer's live NAT mapping instead of a different pool socket's unmapped source.
-// It falls back to the primary socket when the endpoint matches no punched peer
-// (a relay link, or a peer mid-roaming before its endpoint is confirmed).
+// It falls back to the primary socket when no confirmed peer owns the endpoint:
+// a peer still roaming, or an address the tunnel has no punched path for. There
+// is no relay to hand it to -- the datagram simply goes out the main socket and
+// WireGuard re-drives the handshake if the peer's NAT discards it.
 func (p *Punch) SendWireGuard(buf []byte, dst *net.UDPAddr) error {
 	if dst == nil {
 		return errors.New("punch: nil wireguard destination")
@@ -516,6 +518,14 @@ func (p *Punch) peer(id protocol.PeerID) *peer {
 	return p.peers[id]
 }
 
+// minPaceSleep is the smallest wait worth a timer. Go's timer granularity on
+// Windows is around a millisecond, so sleeping for a sub-millisecond slot costs
+// far more time than it saves -- a spray paced one timer per packet runs ~1000x
+// slower than its nominal rate, which turned the uncapped simulations into
+// deadline failures. Instead the debt accumulates in nextSlot and is paid back in
+// chunks, so the ceiling still holds while a rate nobody needs never blocks.
+const minPaceSleep = 2 * time.Millisecond
+
 // sendTurn reserves this probe's slot in the engine-wide rate budget and blocks
 // until it is due. The ceiling is deliberately shared by all peers: it exists to
 // keep the device's own link usable while punching, and a per-peer budget made
@@ -535,7 +545,7 @@ func (p *Punch) sendTurn(stop <-chan struct{}) bool {
 	slot := p.nextSlot
 	p.nextSlot = slot.Add(pace)
 	p.sendMu.Unlock()
-	if d := time.Until(slot); d > 0 {
+	if d := time.Until(slot); d > minPaceSleep {
 		select {
 		case <-p.done:
 			return false
@@ -757,8 +767,9 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 
 // keepaliveLoop maintains an established peer's NAT mapping. It sends a
 // lightweight ack addressed to that peer on the confirmed endpoint until the
-// peer is removed or the engine stops. Using PktAck with a non-zero dst keeps
-// relay broadcasts from being accepted by other room members.
+// peer is removed or the engine stops. The non-zero dst matters: readLoop ignores
+// a frame addressed to somebody else, so another room member that happens to
+// receive this keepalive cannot mistake it for proof of its own link.
 func (p *Punch) keepaliveLoop(id protocol.PeerID, stop <-chan struct{}) {
 	ticker := time.NewTicker(keepaliveInterval)
 	defer ticker.Stop()
@@ -795,9 +806,10 @@ func (p *Punch) keepaliveLoop(id protocol.PeerID, stop <-chan struct{}) {
 }
 
 // keepAliveOnce sends the one lightweight ack that maintains a connected
-// peer's NAT mapping on its confirmed endpoint. Using PktAck with a non-zero
-// dst keeps relay broadcasts from being accepted by other room members. It
-// returns false when the peer is gone or is no longer connected.
+// peer's NAT mapping on its confirmed endpoint. The non-zero dst keeps another
+// room member from consuming the keepalive as its own link proof (see
+// keepaliveLoop). It returns false when the peer is gone or is no longer
+// connected.
 func (p *Punch) keepAliveOnce(id protocol.PeerID) bool {
 	ps := p.peer(id)
 	if ps == nil {
@@ -951,10 +963,11 @@ func (p *Punch) handle(pkt *Packet, src net.Addr, sockIdx int) {
 // note records the endpoint and socket a peer's packet arrived from and labels
 // the link.
 //
-// A direct path, once confirmed, is never replaced by the relay: the relay
-// keeps forwarding this peer's keepalives to the same socket, and letting
-// those overwrite the endpoint would pull a punched link back onto the slow
-// path every few seconds. Caller must hold ps.mu.
+// A direct path, once confirmed, is never replaced by a worse one. Keepalives and
+// acks also arrive on the public mapping and on pool sockets that were only ever
+// a probe path, so letting any inbound packet rewrite the endpoint would pull a
+// LAN or gateway-mapped link back onto the slow path every few seconds. There is
+// no relay path in this engine to be pulled back to. Caller must hold ps.mu.
 func (ps *peer) note(p *Punch, ua *net.UDPAddr, sockIdx int, sampleRTT time.Duration) (first, upgraded bool) {
 	first = !ps.connected
 	if ua == nil {

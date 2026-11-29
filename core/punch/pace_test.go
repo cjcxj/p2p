@@ -58,6 +58,23 @@ func TestSendTurnSharesOneBudget(t *testing.T) {
 	}
 }
 
+// A rate nobody asked for must not cost a timer per packet. Go's sleep
+// granularity is around a millisecond on Windows, so pacing an "uncapped" spray
+// one sleep at a time turns a microsecond slot into a millisecond one: measured
+// 75x slower, which pushed three deadline-based simulations into failing.
+func TestSendTurnDoesNotSleepForSubGranularitySlots(t *testing.T) {
+	p := New(nil, protocol.NewPeerID(), NATInfo{}, Config{PunchPPS: 1000000})
+	start := time.Now()
+	for i := 0; i < 20000; i++ {
+		if !p.sendTurn(nil) {
+			t.Fatal("sendTurn reported a stop that never happened")
+		}
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Fatalf("20000 reservations at 1e6 pps took %s: pacing slept per probe", d)
+	}
+}
+
 // Pacing must never outlive teardown: a loop blocked on its slot still has to
 // exit when the peer is removed or the engine stops.
 func TestSendTurnReturnsOnStop(t *testing.T) {
