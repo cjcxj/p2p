@@ -909,6 +909,7 @@ func (s *Session) run(room string) {
 		SprayIPMax:        s.cfg.SprayIPMax,
 		PunchPPS:          s.cfg.PunchPPS,
 		EscalateAfterMs:   s.cfg.EscalateAfterMs,
+		ProbeBackoffMs:    s.cfg.ProbeBackoffMs,
 	})
 	if s.cfg.Debug {
 		ph.Config.OnLog = func(format string, args ...interface{}) {

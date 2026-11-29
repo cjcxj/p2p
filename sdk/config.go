@@ -103,6 +103,11 @@ type Config struct {
 	// symmetric CGNAT that was flakily misdetected as cone, which otherwise
 	// strands the link on a single public probe. 0 = engine default (2000).
 	EscalateAfterMs int
+	// ProbeBackoffMs overrides the inter-round backoff table with a fixed
+	// interval. 0 uses the table, which is what protects a real router from a hunt
+	// that never lands. Exposed on the CLI only so the two behaviours can be
+	// measured against each other on the same build.
+	ProbeBackoffMs int
 	// STUNSecondaries is a comma-separated list of extra observation addresses
 	// ("host:port,host:port") used to discover the destination-rotating CGNAT
 	// candidate public IPs. Empty uses the built-in DefaultSecondaries. Set this

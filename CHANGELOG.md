@@ -6,6 +6,7 @@
   - **失败退避表 `[1,1,2,4,4,8,8,16,64]s`**（`policy.rs:17-33`）：本轮没有任何入包就把档位加深，收到任何包立刻归零回到全速。稳态从"恒速猛灌几分钟"变成最长 64 秒一轮。仿真通过新增的 `Config.ProbeBackoffMs` 显式关掉这条（它保护的是物理设备，仿真里没有），与既有的 `PunchPPS: 1000000` 同一惯例。
   - **每个目的端口发 3 包**（`udp/server.rs:853`）：映射在第一个包之后就存在了，第 2/3 包不增加 conntrack 成本却把到达概率提到三倍；在固定 pps 天花板下等效于把"新端口数/秒"降到约 1/3。
   - **明确放弃的一条**：EasyTier 的预算随轮次衰减 `max_k2*(2/round)`（下限 180）我先试过，`TestNat34AnnouncedPoolRescues*` 与两个 NAT44 用例立刻挂 —— 那正是"未采样出口 IP"兜底所依赖的覆盖面，衰减与我们的验收目标冲突；拥塞已由上面三条解决，故撤掉。EasyTier 能这么干是因为它永不放弃且靠 64s 退避摊薄，我们的场景里这条不划算。
+  - **这条退避同时暴露成 `--probe-backoff-ms`**（CLI → `p2p.Config.ProbeBackoffMs` → `punch.Config`，0=用表）：仿真里能证"包数少了 300 倍"，但真机的判据是同一条链路的 ICMP 不再被 hunt 拖垮，而那需要**同一个二进制、同一时刻**跑两种模式对照。用两个版本互测会把"版本差异"混进结论，所以把仿真用的开关顺着既有配置面（`escalate-ms`、`spray-ip-max` 走的那条链）一路透传下来，不新开设置面。它只用于测量，默认值就是保护路由器的表。
 - 测试：`TestTrySymPunchAllowsOneSprayAtATime`（8 个竞争者，实测最大并发数必须为 1）、`TestPunchBackoffDeepensAndSaturates`（表单调不减、饱和在 64s、负数钳到头部）、`TestSprayCopiesAreThreePerPort`。全量 `go test ./...` exit 0（11 包；`core/punch` 因每端口 3 包从 206s 涨到 290s，属预期）。
 
 

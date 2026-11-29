@@ -173,6 +173,7 @@ type clientOptions struct {
 	sprayIPMax     int
 	punchPPS       int
 	escalateMs     int
+	probeBackoffMs int
 	noEncrypt      bool
 	timeout        int
 	useTun         bool
@@ -209,6 +210,7 @@ func parseClientOptions(mode string, args []string) (*clientOptions, string, err
 	fs.IntVar(&opts.sprayIPMax, "spray-ip-max", 64, "")
 	fs.IntVar(&opts.punchPPS, "punch-pps", 1500, "")
 	fs.IntVar(&opts.escalateMs, "escalate-ms", 2000, "")
+	fs.IntVar(&opts.probeBackoffMs, "probe-backoff-ms", 0, "")
 	fs.BoolVar(&opts.noEncrypt, "no-encrypt", false, "")
 	fs.IntVar(&opts.timeout, "timeout", 15, "")
 	fs.BoolVar(&opts.verbose, "verbose", false, "")
@@ -350,6 +352,7 @@ func (o *clientOptions) toSDKConfig() *p2p.Config {
 	cfg.SprayIPMax = o.sprayIPMax
 	cfg.PunchPPS = o.punchPPS
 	cfg.EscalateAfterMs = o.escalateMs
+	cfg.ProbeBackoffMs = o.probeBackoffMs
 	cfg.STUNSecondaries = o.stunList
 	cfg.LegacyMesh = o.legacyMesh
 	cfg.DeviceID = o.deviceID
