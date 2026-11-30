@@ -1,6 +1,7 @@
 package signaling
 
 import (
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -257,4 +258,49 @@ func TestPingReturnsTheMemberSnapshot(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("b never converged on the real room size after a left, still sees %d", len(latest()))
+}
+
+func TestVerifyAliveDetectsDeadSocket(t *testing.T) {
+	srv, err := NewServer("127.0.0.1:0", Options{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	live, err := Dial(srv.Addr().String(), "room-alive", "", nil, "dev-alive")
+	if err != nil {
+		t.Fatalf("dial live: %v", err)
+	}
+	defer live.Close()
+	go live.Run()
+
+	if !live.VerifyAlive(time.Second) {
+		t.Fatal("VerifyAlive returned false on a live signaling connection")
+	}
+
+	// Half-open peer: accepts writes (drained in background) but never replies.
+	clientConn, serverConn := net.Pipe()
+	defer serverConn.Close()
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			if _, err := serverConn.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	dead := &Client{conn: clientConn}
+	closedCh := make(chan error, 1)
+	dead.OnClose = func(err error) { closedCh <- err }
+	go dead.Run()
+
+	if dead.VerifyAlive(80 * time.Millisecond) {
+		t.Fatal("VerifyAlive returned true on an unresponsive signaling socket")
+	}
+	select {
+	case <-closedCh:
+	case <-time.After(time.Second):
+		t.Fatal("VerifyAlive did not close dead signaling socket")
+	}
 }

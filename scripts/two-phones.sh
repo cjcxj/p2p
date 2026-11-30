@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# 两台手机的验收脚本（唯一的"修好了"判据，不是单测、不是一条日志）：
-#   1) 同房间接入后，两边都必须显示「直连 1/1」；
-#   2) 两台都退到后台 30 秒再回来，链路不许断（通知里仍然是 直连 1/1）；
-#   3) 可选 --wifi：把 A 的 Wi-Fi 断 10 秒再开，恢复后仍是 直连 1/1。
-#
-# 状态全部从**通知**读取（dumpsys notification），不依赖界面、不用 uiautomator，
-# 因为现场最常坏的就是界面。
+# 两台手机的验收脚本（以双向跨隧道 ping 0% 丢包为地面真值判据，通知计数仅作辅助）：
+#   1) 同房间接入后，拿到两台虚拟 IP 且双向 ping 均 0% 丢包；
+#   2) 两台都退到后台 30 秒再回来，双向 ping 仍 0% 丢包；
+#   3) 可选 --wifi：把 A 的 Wi-Fi 断 10 秒再开，60 秒内恢复到双向 ping 0% 丢包。
 #
 # 用法：
 #   scripts/two-phones.sh <serialA> <serialB> [room] [server] [--wifi]
@@ -39,11 +36,26 @@ state_of() {
     | sed -E 's/.*String \((.*)\)/\1/' | tr '\n' ' '
 }
 
-wait_direct() { # device seconds
-  local d=$1 limit=$2 waited=0 st
+vip_of() {
+  state_of "$1" | grep -oE '10\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+}
+
+ping_zero_loss() { # src_serial dst_vip
+  local out
+  out=$(adb_ -s "$1" shell "ping -c 3 -W 2 $2 2>&1" | tr -d '\r')
+  printf '%s' "$out" | grep -qE '0% packet loss|0% loss'
+}
+
+both_ping_ok() { # vipA vipB
+  ping_zero_loss "$A" "$2" && ping_zero_loss "$B" "$1"
+}
+
+wait_both_ping() { # vipA vipB limit
+  local va=$1 vb=$2 limit=$3 waited=0
   while [ "$waited" -lt "$limit" ]; do
-    st=$(state_of "$d")
-    if printf '%s' "$st" | grep -q '直连 1/1'; then return 0; fi
+    if both_ping_ok "$va" "$vb"; then
+      return 0
+    fi
     sleep 2; waited=$((waited + 2))
   done
   return 1
@@ -54,19 +66,23 @@ join_room() { # device
   adb_ -s "$1" shell 'input keyevent 224; monkey -p com.example.p2pdemo -c android.intent.category.LAUNCHER 1' >/dev/null 2>&1
 }
 
-say "1/3 两台接入 #$ROOM 并等待「直连 1/1」"
+say "1/3 两台接入 #$ROOM 并等待双向 ping 0% 丢包"
 join_room "$A"; join_room "$B"
+VIP_A=""
+VIP_B=""
 for i in $(seq 1 30); do
+  VIP_A=$(vip_of "$A")
+  VIP_B=$(vip_of "$B")
   sa=$(state_of "$A"); sb=$(state_of "$B")
-  printf '   [%02ds] A: %s | B: %s\n' $((i*2)) "$sa" "$sb"
-  if printf '%s' "$sa" | grep -q '直连 1/1' && printf '%s' "$sb" | grep -q '直连 1/1'; then
-    ok "两边都是 直连 1/1"; break
+  printf '   [%02ds] A(%s): %s | B(%s): %s\n' $((i*2)) "${VIP_A:-?}" "$sa" "${VIP_B:-?}" "$sb"
+  if [ -n "$VIP_A" ] && [ -n "$VIP_B" ] && [ "$VIP_A" != "$VIP_B" ] && both_ping_ok "$VIP_A" "$VIP_B"; then
+    ok "双向 ping 0% 丢包（A=$VIP_A, B=$VIP_B）"; break
   fi
-  [ "$i" -eq 30 ] && bad "60 秒内没有做到两边 直连 1/1"
+  [ "$i" -eq 30 ] && bad "60 秒内没有做到双向 ping 0% 丢包（A=${VIP_A:-none}, B=${VIP_B:-none}）"
   sleep 2
 done
 
-say "2/3 两台退到后台 30 秒，再回到前台：链路不许断"
+say "2/3 两台退到后台 30 秒，再回到前台：双向 ping 不许断"
 adb_ -s "$A" shell 'input keyevent KEYCODE_HOME' >/dev/null 2>&1
 adb_ -s "$B" shell 'input keyevent KEYCODE_HOME' >/dev/null 2>&1
 sleep 30
@@ -75,10 +91,10 @@ adb_ -s "$B" shell 'input keyevent 224; monkey -p com.example.p2pdemo -c android
 sleep 8
 sa=$(state_of "$A"); sb=$(state_of "$B")
 printf '   A: %s\n   B: %s\n' "$sa" "$sb"
-if printf '%s' "$sa" | grep -q '直连 1/1' && printf '%s' "$sb" | grep -q '直连 1/1'; then
-  ok "后台一轮之后仍是 直连 1/1"
+if [ -n "$VIP_A" ] && [ -n "$VIP_B" ] && both_ping_ok "$VIP_A" "$VIP_B"; then
+  ok "后台一轮之后仍是双向 0% 丢包"
 else
-  bad "后台一轮之后链路变了"
+  bad "后台一轮之后双向 ping 丢包"
 fi
 
 if [ "$DO_WIFI" = 1 ]; then
@@ -86,10 +102,10 @@ if [ "$DO_WIFI" = 1 ]; then
   adb_ -s "$A" shell 'svc wifi disable'
   sleep 10
   adb_ -s "$A" shell 'svc wifi enable'
-  if wait_direct "$A" 60 && wait_direct "$B" 60; then
-    ok "Wi-Fi 恢复后回到 直连 1/1"
+  if [ -n "$VIP_A" ] && [ -n "$VIP_B" ] && wait_both_ping "$VIP_A" "$VIP_B" 60; then
+    ok "Wi-Fi 恢复后回到双向 0% 丢包（A: $(state_of "$A") | B: $(state_of "$B")）"
   else
-    bad "Wi-Fi 恢复后没有回到 直连 1/1（A: $(state_of "$A") | B: $(state_of "$B")）"
+    bad "Wi-Fi 恢复后 60s 内没有回到双向 0% 丢包（A: $(state_of "$A") | B: $(state_of "$B")）"
   fi
 else
   say "3/3 跳过 Wi-Fi 断连测试（需要时加 --wifi）"

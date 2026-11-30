@@ -541,9 +541,15 @@ type nullListener struct{}
 
 func (nullListener) OnEvent(int, string, []byte) {}
 
+func (s *Session) localID() protocol.PeerID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id
+}
+
 // LocalID returns this peer's identifier (valid after Connect).
 func (s *Session) LocalID() string {
-	return s.id.String()
+	return s.localID().String()
 }
 
 // LocalIP returns this peer's virtual address (valid after Connect).
@@ -990,17 +996,36 @@ func (s *Session) reconnectSignaling(room string) {
 			}
 			continue
 		}
+		s.mu.Lock()
+		newID := s.id
+		ph := s.ph
+		s.mu.Unlock()
+		if ph != nil {
+			ph.SetMyID(newID)
+		}
 		s.serveSignaling(sig, room)
 		s.debugf("p2p: signaling reconnected")
 		// The anchor and local interface may have moved while we had no way to report it.
 		s.refreshLocalAddrs()
 		s.refreshMapping()
 		s.mu.Lock()
+		det := s.det
+		ph = s.ph
+		var my punch.NATInfo
+		if det != nil {
+			my = s.buildPunchSelfLocked(det)
+		}
 		peers := make([]string, 0, len(s.peers))
 		for idStr := range s.peers {
 			peers = append(peers, idStr)
 		}
 		s.mu.Unlock()
+		if ph != nil {
+			if det != nil {
+				ph.UpdateSelf(my)
+			}
+			ph.ProbeNow()
+		}
 		for _, idStr := range peers {
 			s.sendCandidateTo(idStr)
 		}
@@ -1024,7 +1049,7 @@ func (s *Session) sendCandidateTo(idStr string) {
 	c.PeerID = idStr
 	_ = sig.Send(protocol.Message{
 		Type:      protocol.MsgCandidate,
-		PeerID:    s.id.String(),
+		PeerID:    s.localID().String(),
 		Candidate: &c,
 	})
 }
@@ -1481,7 +1506,7 @@ func (s *Session) punchSync(peerID protocol.PeerID, remeasure bool) {
 	c.PeerID = peerID.String()
 	_ = sig.Send(protocol.Message{
 		Type:      protocol.MsgPunchSync,
-		PeerID:    s.id.String(),
+		PeerID:    s.localID().String(),
 		TargetID:  peerID.String(),
 		Candidate: &c,
 	})
@@ -1512,6 +1537,16 @@ func (s *Session) refreshLocalAddrs() {
 }
 
 func (s *Session) RefreshNetwork() {
+	// If the physical interface bounced (e.g. Wi-Fi off 10s -> on), the old
+	// signaling TCP socket may be half-open and silently swallow MsgPunchSync.
+	// Probe it first with a short timeout so a dead socket triggers immediate
+	// reconnectSignaling instead of stalling for minutes.
+	s.mu.Lock()
+	sig := s.sig
+	s.mu.Unlock()
+	if sig != nil {
+		sig.VerifyAlive(1500 * time.Millisecond)
+	}
 	// Refresh both our local physical addresses and our public STUN mapping,
 	// push the updated self-view into the punch engine, immediately probe peers
 	// over the new interface, and announce the updated candidate to every peer.
@@ -1552,7 +1587,7 @@ func (s *Session) knownPeerIDs() []protocol.PeerID {
 // peer and re-plans. A peer that re-dials behind a CGNAT otherwise leaves us
 // hammering an address its carrier stopped using, with no signal to stop on.
 func (s *Session) applyAnchor(peerID, addr string) {
-	if peerID == "" || peerID == s.id.String() || addr == "" {
+	if peerID == "" || peerID == s.localID().String() || addr == "" {
 		return
 	}
 	ua, err := net.ResolveUDPAddr("udp", addr)
@@ -1653,9 +1688,10 @@ func (s *Session) onSignaling(m protocol.Message) error {
 
 // syncMembers reconciles the room membership from the full member list.
 func (s *Session) syncMembers(list []protocol.MemberInfo) {
+	myID := s.localID().String()
 	seen := make(map[string]bool, len(list))
 	for _, mi := range list {
-		if mi.PeerID == s.id.String() {
+		if mi.PeerID == myID {
 			continue // never treat ourselves as a peer
 		}
 		seen[mi.PeerID] = true
@@ -1710,7 +1746,7 @@ func (s *Session) onNewPeer(idStr string) {
 // both sides advertise X25519 keys, derives the per-pair data-plane AEAD key.
 func (s *Session) onPeerCandidate(m protocol.Message, restart bool) {
 	sender := m.PeerID
-	if sender == "" || sender == s.id.String() {
+	if sender == "" || sender == s.localID().String() {
 		return
 	}
 	senderID, err := protocol.ParsePeerID(sender)
@@ -1764,7 +1800,7 @@ func (s *Session) onPeerCandidate(m protocol.Message, restart bool) {
 	// Only a candidate means "newly discovered, so the old session is gone". An
 	// anchor sync is the same peer telling us its address moved, and tearing the
 	// link down for that made both sides re-announce to each other at loop rate.
-	restarted := restart && r.connected
+	restarted := restart && (r.connected || r.wgApplied.pub != "")
 	appliedPub := r.wgApplied.pub
 	if restarted {
 		r.connected = false
@@ -1810,7 +1846,7 @@ func (s *Session) onPeerCandidate(m protocol.Message, restart bool) {
 }
 
 func (s *Session) onPeerConnected(id protocol.PeerID, transport, endpoint string) {
-	if id == s.id {
+	if id == s.localID() {
 		return
 	}
 	s.mu.Lock()
@@ -1896,7 +1932,20 @@ func (s *Session) onPeerLeave(idStr string) {
 	}
 	s.emit(EventPeerLeft, vip, []byte(idStr))
 	s.tunMu.Lock()
-	s.dropTunnelPeerLocked(gonePub)
+	stillUsed := false
+	if gonePub != "" {
+		s.mu.Lock()
+		for _, other := range s.peers {
+			if other.wgApplied.pub == gonePub {
+				stillUsed = true
+				break
+			}
+		}
+		s.mu.Unlock()
+	}
+	if !stillUsed {
+		s.dropTunnelPeerLocked(gonePub)
+	}
 	s.tunMu.Unlock()
 }
 

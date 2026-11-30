@@ -550,17 +550,26 @@ class MeshController(context: Context) {
         val nat = s.natType().orEmpty()
         val name = s.tunName().orEmpty()
         val id = s.localID().orEmpty()
+        val nextPeers = rows
+            .distinctBy { it.virtualIp + it.peerId }
+            .sortedWith(compareBy({ !it.connected }, { it.virtualIp }))
+        var notifyChanged = false
         _state.update { prev ->
-            prev.copy(
-                peers = rows
-                    .distinctBy { it.virtualIp + it.peerId }
-                    .sortedWith(compareBy({ !it.connected }, { it.virtualIp })),
+            val next = prev.copy(
+                peers = nextPeers,
                 localId = id.ifEmpty { prev.localId },
                 localIp = vip.ifEmpty { prev.localIp },
                 natType = nat.ifEmpty { prev.natType },
                 subnet = subnet.ifEmpty { prev.subnet },
                 tunName = name.ifEmpty { prev.tunName },
             )
+            notifyChanged = next.directPeers != prev.directPeers ||
+                next.peers.size != prev.peers.size ||
+                next.localIp != prev.localIp
+            next
+        }
+        if (notifyChanged) {
+            MeshSessionService.updateStatus(appContext)
         }
     }
 

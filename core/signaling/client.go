@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"p2p/core/auth"
@@ -35,7 +36,17 @@ type Client struct {
 	OnMessage func(protocol.Message) error
 	// OnClose is invoked once when the connection ends.
 	OnClose func(err error)
+
+	lastRecv atomic.Int64
+	waitMu   sync.Mutex
+	waitCh   chan struct{}
 }
+
+const (
+	heartbeatInterval = 10 * time.Second
+	writeTimeout      = 5 * time.Second
+	readTimeout       = 25 * time.Second
+)
 
 // Dial connects to a signaling server over plain TCP and performs the hello
 // (and, when auth is provided, the mutual authentication) handshake.
@@ -190,7 +201,44 @@ func (c *Client) Send(m protocol.Message) error {
 	if c.closed {
 		return net.ErrClosed
 	}
-	return WriteMsg(c.conn, m)
+	_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	err := WriteMsg(c.conn, m)
+	_ = c.conn.SetWriteDeadline(time.Time{})
+	return err
+}
+
+func (c *Client) markReceived() {
+	c.lastRecv.Store(time.Now().UnixNano())
+	c.waitMu.Lock()
+	if c.waitCh != nil {
+		close(c.waitCh)
+		c.waitCh = nil
+	}
+	c.waitMu.Unlock()
+}
+
+// VerifyAlive sends a heartbeat ping and waits up to timeout for any inbound
+// server frame. If the TCP channel went half-open across a network drop, it
+// closes the dead socket right away so the session can reconnect immediately.
+func (c *Client) VerifyAlive(timeout time.Duration) bool {
+	c.waitMu.Lock()
+	if c.waitCh == nil {
+		c.waitCh = make(chan struct{})
+	}
+	ch := c.waitCh
+	c.waitMu.Unlock()
+
+	if err := c.Send(protocol.Message{Type: protocol.MsgPing}); err != nil {
+		c.Close()
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	case <-time.After(timeout):
+		c.Close()
+		return false
+	}
 }
 
 // Run starts the read loop; blocks until the connection closes.
@@ -198,7 +246,8 @@ func (c *Client) Run() {
 	// periodic heartbeat: lets the server reap us if the TCP half-opens, and each
 	// beat brings back the authoritative member list so a missed broadcast cannot
 	// leave this client showing a peer that has been gone for a while.
-	heartbeat := time.NewTicker(10 * time.Second)
+	c.markReceived()
+	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	done := make(chan struct{})
 	defer close(done)
@@ -207,6 +256,7 @@ func (c *Client) Run() {
 			select {
 			case <-heartbeat.C:
 				if err := c.Send(protocol.Message{Type: protocol.MsgPing}); err != nil {
+					c.Close()
 					return
 				}
 			case <-done:
@@ -215,6 +265,7 @@ func (c *Client) Run() {
 		}
 	}()
 	for {
+		_ = c.conn.SetReadDeadline(time.Now().Add(readTimeout))
 		m, err := ReadMsg(c.conn)
 		if err != nil {
 			c.Close()
@@ -223,6 +274,7 @@ func (c *Client) Run() {
 			}
 			return
 		}
+		c.markReceived()
 		if c.OnMessage != nil {
 			if err := c.OnMessage(m); err != nil {
 				c.Close()

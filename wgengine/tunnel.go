@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +100,9 @@ func (t *Tunnel) Start(privateHex string) error {
 // answers. The punch engine already refreshes the NAT mapping on its own, so the
 // initiator is the only side that needs WireGuard's keepalive.
 func (t *Tunnel) AddPeer(pubHex, endpoint, vip string, initiator bool) error {
+	if prev, ok := t.spec(pubHex); ok && prev.endpoint != endpoint {
+		_ = t.RemovePeer(pubHex)
+	}
 	if err := t.addPeer(pubHex, endpoint, vip, initiator); err != nil {
 		return err
 	}
@@ -173,11 +177,12 @@ func (t *Tunnel) recoverHandshake(pubHex, endpoint, vip string) {
 // every endpoint change (AddPeer) starts a fresh one.
 func (t *Tunnel) Handshook(pubHex string) bool { return t.handshook(pubHex) }
 
-// handshook reports whether the peer completed a Noise handshake.
+// handshook reports whether the peer completed a Noise handshake within
+// WireGuard's session validity window.
 func (t *Tunnel) handshook(pubHex string) bool {
 	var buf bytes.Buffer
 	if err := t.dev.IpcGetOperation(&buf); err != nil {
-		return true
+		return false
 	}
 	mine := false
 	for _, line := range strings.Split(buf.String(), "\n") {
@@ -185,10 +190,14 @@ func (t *Tunnel) handshook(pubHex string) bool {
 		case strings.HasPrefix(line, "public_key="):
 			mine = line == "public_key="+pubHex
 		case mine && strings.HasPrefix(line, "last_handshake_time_sec="):
-			return line != "last_handshake_time_sec=0"
+			sec, err := strconv.ParseInt(strings.TrimPrefix(line, "last_handshake_time_sec="), 10, 64)
+			if err != nil || sec <= 0 {
+				return false
+			}
+			return time.Since(time.Unix(sec, 0)) < 180*time.Second
 		}
 	}
-	return true
+	return false
 }
 
 // RemovePeer drops a peer that has left the room.

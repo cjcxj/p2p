@@ -249,3 +249,31 @@ func TestUpdatePeerAndProbeNowRecoversMovedEndpoint(t *testing.T) {
 	}
 	t.Fatalf("A stayed pinned on old endpoint %s after UpdatePeer + ProbeNow", oldEP)
 }
+
+func TestSetMyIDAllowsPunchAfterIDChange(t *testing.T) {
+	sockA, infoA := openSocket(t)
+	sockB, infoB := openSocket(t)
+	idA1, idA2, idB := protocol.NewPeerID(), protocol.NewPeerID(), protocol.NewPeerID()
+
+	quick := Config{EnableLAN: true, ProbeIntervalMs: 20, PunchTimeoutMs: 4000}
+	a := New(sockA, idA1, infoA, quick)
+	b := New(sockB, idB, infoB, quick)
+	t.Cleanup(func() { _ = sockA.Close(); a.Stop() })
+	t.Cleanup(func() { _ = sockB.Close(); b.Stop() })
+
+	// Start A with idA1, then simulate takeOver assigning idA2 before B meets idA2.
+	a.AddPeer(idB, infoB)
+	a.Start()
+	a.SetMyID(idA2)
+	if got := a.myID(); got != idA2 {
+		t.Fatalf("a.myID() = %s, want %s", got, idA2)
+	}
+	a.ProbeNow()
+
+	b.AddPeer(idA2, infoA)
+	b.Start()
+
+	if !waitBoth(a, idB, b, idA2, 5*time.Second) {
+		t.Fatal("peers failed to punch after SetMyID updated A's PeerID")
+	}
+}

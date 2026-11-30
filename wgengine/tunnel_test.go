@@ -357,3 +357,66 @@ func TestDemuxClassifier(t *testing.T) {
 		t.Error("WireGuard data message not detected")
 	}
 }
+
+func TestHandshookReflectsRealHandshakeState(t *testing.T) {
+	sockA, sockB := listen(t), listen(t)
+	addrA := sockA.LocalAddr().(*net.UDPAddr)
+	addrB := sockB.LocalAddr().(*net.UDPAddr)
+	privA, pubA := keypair(t)
+	privB, pubB := keypair(t)
+
+	tunA, tunB := NewFakeTUN(1420), NewFakeTUN(1420)
+	tA := New(tunA, sockA, false)
+	tB := New(tunB, sockB, false)
+	t.Cleanup(func() {
+		tA.Stop()
+		tB.Stop()
+	})
+	if err := tA.Start(privA); err != nil {
+		t.Fatalf("start A: %v", err)
+	}
+	if err := tB.Start(privB); err != nil {
+		t.Fatalf("start B: %v", err)
+	}
+
+	if tA.Handshook(pubB) {
+		t.Fatal("Handshook returned true for unknown peer")
+	}
+	if err := tA.AddPeer(pubB, addrB.String(), vipB.String(), true); err != nil {
+		t.Fatalf("addPeer A: %v", err)
+	}
+	if tA.Handshook(pubB) {
+		t.Fatal("Handshook returned true before handshake completed")
+	}
+	if err := tB.AddPeer(pubA, addrA.String(), vipA.String(), false); err != nil {
+		t.Fatalf("addPeer B: %v", err)
+	}
+
+	want := echoRequest(vipA, vipB, 64)
+	deadline := time.Now().Add(deliverBudget)
+	for {
+		if !tunA.Inject(want) {
+			t.Fatal("inject failed")
+		}
+		select {
+		case <-tunB.Outbound():
+			goto handshook
+		case <-time.After(200 * time.Millisecond):
+			if time.Now().After(deadline) {
+				t.Fatal("tunnel never completed handshake")
+			}
+		}
+	}
+
+handshook:
+	if !tA.Handshook(pubB) || !tB.Handshook(pubA) {
+		t.Fatalf("Handshook = (%v, %v), want both true after packet crossed", tA.Handshook(pubB), tB.Handshook(pubA))
+	}
+
+	if err := tA.AddPeer(pubB, "127.0.0.1:59999", vipB.String(), false); err != nil {
+		t.Fatalf("re-addPeer A with new endpoint: %v", err)
+	}
+	if tA.Handshook(pubB) {
+		t.Fatal("Handshook stayed true after endpoint change")
+	}
+}

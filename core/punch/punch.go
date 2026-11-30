@@ -252,12 +252,51 @@ func (p *Punch) myInfo() NATInfo {
 	return p.My
 }
 
+func (p *Punch) myID() protocol.PeerID {
+	p.myMu.RLock()
+	defer p.myMu.RUnlock()
+	return p.MyID
+}
+
+// SetMyID updates our local PeerID after signaling reconnects with a new
+// session identity while keeping the existing punch engine alive.
+func (p *Punch) SetMyID(id protocol.PeerID) {
+	p.myMu.Lock()
+	p.MyID = id
+	p.myMu.Unlock()
+}
+
+func sharesLAN(my, peer NATInfo) bool {
+	for _, pa := range peer.allPrivateAddrs() {
+		for _, ma := range my.allPrivateAddrs() {
+			if sameLAN(ma.IP, pa.IP, my.PrivateCIDRs, peer.PrivateCIDRs) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // UpdateSelf refreshes our own local/public NAT addresses after a physical
 // network change without tearing down existing peers.
 func (p *Punch) UpdateSelf(my NATInfo) {
 	p.myMu.Lock()
 	p.My = my
 	p.myMu.Unlock()
+
+	p.mu.Lock()
+	list := make([]*peer, 0, len(p.peers))
+	for _, ps := range p.peers {
+		list = append(list, ps)
+	}
+	p.mu.Unlock()
+	for _, ps := range list {
+		ps.mu.Lock()
+		if ps.tier == tierLAN && !sharesLAN(my, ps.info) {
+			ps.tier = tierNone
+		}
+		ps.mu.Unlock()
+	}
 }
 
 // ProbeNow fires an immediate probe toward every peer's known endpoints so a
@@ -318,29 +357,41 @@ func (p *Punch) UpdatePeer(id protocol.PeerID, info NATInfo) {
 		p.AddPeer(id, info)
 		return
 	}
+	my := p.myInfo()
 	ps.mu.Lock()
 	prev := ps.info
 	connected := ps.connected
 	ps.info = info
 	moved := !sameUDPAddr(prev.PublicAddr, info.PublicAddr) ||
 		!sameUDPAddr(prev.PrivateAddr, info.PrivateAddr)
+	if connected && ps.tier == tierLAN && !sharesLAN(my, info) {
+		ps.tier = tierNone
+	}
+	ep := ps.endpoint
 	ps.mu.Unlock()
-	// A moved anchor only matters while nothing is carrying traffic: then the new
-	// address has to be tried. A live link keeps its route, and if the peer moved
-	// inside the idle window we send immediate one-shot probes so both NATs open
-	// toward the new endpoint right away.
-	if !moved {
-		return
-	}
 	if !connected {
-		p.restartPeer(id)
+		if moved {
+			p.restartPeer(id)
+		}
 		return
 	}
-	for _, addr := range append(info.allPrivateAddrs(), info.PublicAddr) {
-		if addr != nil && addr.IP != nil && addr.Port > 0 {
-			p.sendProbe(ps, Endpoint{Addr: addr})
+	sent := map[string]bool{}
+	probeAddr := func(addr *net.UDPAddr) {
+		if addr == nil || addr.IP == nil || addr.Port <= 0 {
+			return
 		}
+		k := addr.String()
+		if sent[k] {
+			return
+		}
+		sent[k] = true
+		p.sendProbe(ps, Endpoint{Addr: addr})
 	}
+	for _, addr := range info.allPrivateAddrs() {
+		probeAddr(addr)
+	}
+	probeAddr(info.PublicAddr)
+	probeAddr(ep)
 }
 
 // RemovePeer drops a remote peer and stops its probe loop.
@@ -418,7 +469,7 @@ func (p *Punch) Send(id protocol.PeerID, data []byte) error {
 		return errors.New("punch: peer not connected")
 	}
 	ps.seq++
-	pkt := &Packet{Type: PktData, Seq: ps.seq, Src: p.MyID, Dst: id, Payload: data}
+	pkt := &Packet{Type: PktData, Seq: ps.seq, Src: p.myID(), Dst: id, Payload: data}
 	buf := encodePooled(pkt)
 	select {
 	case p.sendCh <- sendItem{sockIdx: ps.sockIdx, endpoint: ps.endpoint, buf: buf}:
@@ -1093,7 +1144,7 @@ func (p *Punch) keepAliveOnce(id protocol.PeerID) bool {
 	ps.seq++
 	seq := ps.seq
 	ps.mu.Unlock()
-	pkt := &Packet{Type: PktAck, Seq: seq, Src: p.MyID, Dst: id}
+	pkt := &Packet{Type: PktAck, Seq: seq, Src: p.myID(), Dst: id}
 	buf := encodePooled(pkt)
 	p.connFor(sockIdx).WriteTo(buf, endpoint)
 	putEncode(buf)
@@ -1129,7 +1180,7 @@ func (p *Punch) sendProbe(ps *peer, ep Endpoint) {
 	// Remember when and where this sequence left, so the answer can be timed.
 	ps.probeSent[seq&511] = probeStamp{seq: seq, sent: time.Now(), ep: ep.Addr, ok: true}
 	ps.mu.Unlock()
-	pkt := &Packet{Type: PktProbe, Seq: seq, Src: p.MyID, Dst: protocol.PeerID{}, Payload: nil}
+	pkt := &Packet{Type: PktProbe, Seq: seq, Src: p.myID(), Dst: protocol.PeerID{}, Payload: nil}
 	buf := encodePooled(pkt)
 	// A target planned against a wider pool than this engine has -- an AddPeer
 	// that raced a pool swap -- still has to reach the peer on some socket, and
@@ -1176,7 +1227,8 @@ func (p *Punch) readLoop(conn net.PacketConn, sockIdx int) {
 			}
 			switch pkt.Type {
 			case PktProbe, PktProbe2, PktAck, PktData:
-				if pkt.Dst != p.MyID && pkt.Dst != (protocol.PeerID{}) {
+				myID := p.myID()
+				if pkt.Dst != myID && pkt.Dst != (protocol.PeerID{}) {
 					continue
 				}
 			}
@@ -1207,7 +1259,7 @@ func (p *Punch) handle(pkt *Packet, src net.Addr, sockIdx int) {
 		if first || upgraded {
 			p.logf("peer %s: <- probe from %s -> connected via %s[%s] (socket %d)", pkt.Src.String()[:8], ua, transport, tier, sockIdx)
 		}
-		ack := &Packet{Type: PktAck, Seq: pkt.Seq, Src: p.MyID, Dst: pkt.Src}
+		ack := &Packet{Type: PktAck, Seq: pkt.Seq, Src: p.myID(), Dst: pkt.Src}
 		buf := encodePooled(ack)
 		p.connFor(sockIdx).WriteTo(buf, ua)
 		putEncode(buf)

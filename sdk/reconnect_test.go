@@ -139,9 +139,22 @@ func TestReconnectKeepsTheSameMemberSlot(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	vip := net.ParseIP(s.LocalIP())
+	deadline = time.Now().Add(15 * time.Second)
+	for {
+		s.mu.Lock()
+		ph := s.ph
+		s.mu.Unlock()
+		if ph != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("punch engine never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 
 	s.mu.Lock()
-	first := s.sig
+	first, firstID := s.sig, s.id
 	s.mu.Unlock()
 	first.Close()
 
@@ -154,8 +167,8 @@ func TestReconnectKeepsTheSameMemberSlot(t *testing.T) {
 			if got := net.ParseIP(s.LocalIP()); got == nil || !got.Equal(vip) {
 				t.Fatalf("reconnect changed the virtual address: %v -> %v", vip, s.LocalIP())
 			}
-			if id.String() == "" {
-				t.Fatal("reconnect lost the peer id")
+			if id.String() == "" || id == firstID {
+				t.Fatalf("reconnect did not rotate peer id cleanly: %v -> %v", firstID, id)
 			}
 			return
 		}
