@@ -207,3 +207,45 @@ func TestRejoinClearsStaleLink(t *testing.T) {
 		t.Fatalf("A is pinned to the dead session's endpoint %s", got)
 	}
 }
+
+func TestUpdatePeerAndProbeNowRecoversMovedEndpoint(t *testing.T) {
+	sockA, infoA := openSocket(t)
+	sockB, infoB := openSocket(t)
+	idA, idB := protocol.NewPeerID(), protocol.NewPeerID()
+
+	quick := Config{EnableLAN: true, ProbeIntervalMs: 20, PunchTimeoutMs: 4000}
+	a := New(sockA, idA, infoA, quick)
+	b := New(sockB, idB, infoB, quick)
+	t.Cleanup(func() { _ = sockA.Close(); a.Stop() })
+	t.Cleanup(func() { _ = sockB.Close(); b.Stop() })
+
+	a.AddPeer(idB, infoB)
+	b.AddPeer(idA, infoA)
+	a.Start()
+	b.Start()
+
+	if !waitBoth(a, idB, b, idA, 5*time.Second) {
+		t.Fatal("initial punch never completed")
+	}
+	oldEP := endpointOf(a, idB)
+
+	// Simulate B switching physical interface / UDP socket without leaving room.
+	_ = sockB.Close()
+	sockB2, infoB2 := openSocket(t)
+	b2 := New(sockB2, idB, infoB2, quick)
+	t.Cleanup(func() { _ = sockB2.Close(); b2.Stop() })
+	b2.AddPeer(idA, infoA)
+	b2.Start()
+	b2.UpdateSelf(infoB2)
+	b2.ProbeNow()
+
+	a.UpdatePeer(idB, infoB2)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := endpointOf(a, idB); got != "" && got != oldEP {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("A stayed pinned on old endpoint %s after UpdatePeer + ProbeNow", oldEP)
+}

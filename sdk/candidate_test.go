@@ -398,3 +398,37 @@ func TestMergeCSVDedupesServerSTUNList(t *testing.T) {
 		t.Fatalf("empty inputs produced %q", got)
 	}
 }
+
+func TestSetPhysicalAddrsPopulatesLocalAndFiltersVirtual(t *testing.T) {
+	_, roomNet, err := net.ParseCIDR("10.9.0.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewSession(&Config{}, nullListener{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Disconnect()
+
+	s.mu.Lock()
+	s.ipnet = roomNet
+	s.det = &stun.Detection{
+		NATType:    stun.NatPortRestrictedCone,
+		MappedAddr: &net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 41000},
+		LocalAddr:  &net.UDPAddr{IP: net.ParseIP("10.9.0.2"), Port: 31000},
+	}
+	s.mu.Unlock()
+
+	s.SetPhysicalAddrs("10.9.0.2/24, 192.168.10.25/24, 172.16.5.8/16")
+
+	c := s.buildCandidate()
+	if c.PrivateAddr != "192.168.10.25:31000" {
+		t.Fatalf("PrivateAddr = %q, want 192.168.10.25:31000", c.PrivateAddr)
+	}
+	if len(c.PrivateCIDRs) != 2 || c.PrivateCIDRs[0] != "192.168.10.0/24" || c.PrivateCIDRs[1] != "172.16.0.0/16" {
+		t.Fatalf("PrivateCIDRs = %v, want normalized physical CIDRs without mesh subnet", c.PrivateCIDRs)
+	}
+	if len(c.ExtraPrivateAddrs) != 1 || c.ExtraPrivateAddrs[0] != "172.16.5.8:31000" {
+		t.Fatalf("ExtraPrivateAddrs = %v, want [172.16.5.8:31000]", c.ExtraPrivateAddrs)
+	}
+}

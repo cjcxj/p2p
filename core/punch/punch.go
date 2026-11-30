@@ -111,6 +111,7 @@ type Punch struct {
 	// without this the SDK could never see the answer to its own request.
 	stunHook atomic.Pointer[func([]byte)]
 
+	myMu   sync.RWMutex
 	mu     sync.Mutex
 	peers  map[protocol.PeerID]*peer
 	done   chan struct{}
@@ -244,9 +245,70 @@ func (p *Punch) AddPeer(id protocol.PeerID, info NATInfo) {
 	go p.probeLoop(id, stop)
 }
 
+// myInfo returns a thread-safe snapshot of our own NAT info.
+func (p *Punch) myInfo() NATInfo {
+	p.myMu.RLock()
+	defer p.myMu.RUnlock()
+	return p.My
+}
+
+// UpdateSelf refreshes our own local/public NAT addresses after a physical
+// network change without tearing down existing peers.
+func (p *Punch) UpdateSelf(my NATInfo) {
+	p.myMu.Lock()
+	p.My = my
+	p.myMu.Unlock()
+}
+
+// ProbeNow fires an immediate probe toward every peer's known endpoints so a
+// freshly restored Wi-Fi/cellular link re-establishes reachability without
+// waiting for keepalive or idle timeouts.
+func (p *Punch) ProbeNow() {
+	p.mu.Lock()
+	list := make([]*peer, 0, len(p.peers))
+	for _, ps := range p.peers {
+		list = append(list, ps)
+	}
+	p.mu.Unlock()
+	for _, ps := range list {
+		ps.mu.Lock()
+		info := ps.info
+		ep := ps.endpoint
+		ps.mu.Unlock()
+		sent := map[string]bool{}
+		probeAddr := func(addr *net.UDPAddr, kind string) {
+			if addr == nil || addr.IP == nil || addr.Port <= 0 {
+				return
+			}
+			k := addr.String()
+			if sent[k] {
+				return
+			}
+			sent[k] = true
+			p.sendProbe(ps, Endpoint{Addr: addr, Kind: kind})
+		}
+		probeAddr(info.PrivateAddr, "lan")
+		for _, extra := range info.ExtraPrivateAddrs {
+			probeAddr(extra, "lan")
+		}
+		probeAddr(info.PublicAddr, "public")
+		probeAddr(ep, "public")
+	}
+}
+
+func sameUDPAddr(a, b *net.UDPAddr) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.String() == b.String()
+}
+
 // UpdatePeer refreshes what we know about a peer's addressing WITHOUT treating it
 // as a new session. It is the anchor-sync path: the same live peer reports that
-// its external address moved. AddPeer deliberately resets everything, because a
+// its external or private address moved. AddPeer deliberately resets everything, because a
 // candidate means the peer newly discovered us; using it for a sync made each
 // side tear down a working link and immediately re-announce, which fed back into
 // the other side's restart at loop rate.
@@ -260,14 +322,24 @@ func (p *Punch) UpdatePeer(id protocol.PeerID, info NATInfo) {
 	prev := ps.info
 	connected := ps.connected
 	ps.info = info
-	moved := prev.PublicAddr == nil || info.PublicAddr == nil ||
-		prev.PublicAddr.String() != info.PublicAddr.String()
+	moved := !sameUDPAddr(prev.PublicAddr, info.PublicAddr) ||
+		!sameUDPAddr(prev.PrivateAddr, info.PrivateAddr)
 	ps.mu.Unlock()
 	// A moved anchor only matters while nothing is carrying traffic: then the new
-	// address has to be tried. A live link keeps its route, and the tier rules
-	// decide whether the new address is worth switching to.
-	if moved && !connected {
+	// address has to be tried. A live link keeps its route, and if the peer moved
+	// inside the idle window we send immediate one-shot probes so both NATs open
+	// toward the new endpoint right away.
+	if !moved {
+		return
+	}
+	if !connected {
 		p.restartPeer(id)
+		return
+	}
+	for _, addr := range append(info.allPrivateAddrs(), info.PublicAddr) {
+		if addr != nil && addr.IP != nil && addr.Port > 0 {
+			p.sendProbe(ps, Endpoint{Addr: addr})
+		}
 	}
 }
 
@@ -698,7 +770,8 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 	// attempt. canSpray (an active socket pool) enables the step-aligned and
 	// n4 block legs; the multi-IP spray leg runs regardless of pool size, so a
 	// destination-rotating CGNAT is still attacked even with a single socket.
-	targets := planTargets(p.My, info, cfg, 0)
+	planMy := p.myInfo()
+	targets := planTargets(planMy, info, cfg, 0)
 	var punchEps []Endpoint
 	spraying := false
 	for i := range targets {
@@ -712,7 +785,7 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 
 	// Verbose flow log: the punching plan for this peer. The spray window is
 	// thousands of endpoints; collapse it to one line so the plan is readable.
-	p.logf("peer %s (nat=%s): my private=%s peer private=%s", id.String()[:8], info.Type, p.My.PrivateAddr, info.PrivateAddr)
+	p.logf("peer %s (nat=%s): my private=%s peer private=%s", id.String()[:8], info.Type, planMy.PrivateAddr, info.PrivateAddr)
 	p.logf("peer %s (nat=%s): punching plan", id.String()[:8], info.Type)
 	sprayPorts := 0
 	var sprayIP net.IP
@@ -758,7 +831,7 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 	// pool), leaving the peer a single external port to hit. Escalation forces
 	// our own type hard too, so the full plant+spray birthday attack runs and
 	// self-misdetection is recovered.
-	planMy := p.My
+	// (Initialized above from p.myInfo().)
 	// Probe rate ceiling. A wide CGNAT spray is tens of thousands of targets a
 	// round; blasting them as fast as the loop allows saturates the host NIC and
 	// overflows the router's NAT conntrack table, which takes the entire network
@@ -1176,14 +1249,15 @@ func (ps *peer) note(p *Punch, ua *net.UDPAddr, sockIdx int, sampleRTT time.Dura
 	if ua == nil {
 		return first, false
 	}
-	if isMeshAddress(p.My, ua.IP) {
+	my := p.myInfo()
+	if isMeshAddress(my, ua.IP) {
 		// Never adopt a source from inside our own room subnet. It is an echo of
 		// traffic our TUN already sent, so aiming the data path at it means
 		// writing into the tunnel that produced it -- and the "tiers only upgrade"
 		// rule below would then keep that dead route for the rest of the session.
 		return first, false
 	}
-	newTier := classifyPacketTier(p.My, ps.info, p.Config, ua, sockIdx)
+	newTier := classifyPacketTier(my, ps.info, p.Config, ua, sockIdx)
 	// A route never downgrades. Once a LAN or gateway-mapped path is confirmed, a
 	// straggler on the public mapping must not become the data path again.
 	if ps.connected && newTier < ps.tier {

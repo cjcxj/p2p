@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"p2p/core/mesh"
@@ -70,8 +71,9 @@ type Session struct {
 	mesh    *mesh.Node
 	room    string
 
-	x25519    *ecdh.PrivateKey
-	protector SocketProtector
+	x25519        *ecdh.PrivateKey
+	protector     SocketProtector
+	physicalAddrs []physicalAddr
 	// serverSTUNs are observation points the signalling server advertised. They are
 	// merged with the operator's list when a detection runs, under the session lock.
 	serverSTUNs []string
@@ -160,6 +162,190 @@ func protectConn(conn net.PacketConn, p SocketProtector) {
 		return
 	}
 	raw.Control(func(fd uintptr) { p.Protect(int(fd)) })
+}
+
+type physicalAddr struct {
+	ip   net.IP
+	cidr string
+}
+
+// SetPhysicalAddrs updates the physical IPv4 interface addresses and masks
+// observed by the host OS (e.g. Android ConnectivityManager LinkProperties),
+// passed as comma-separated CIDRs such as "192.168.1.50/24". Required on
+// Android 11+ where Go's net.Interfaces() is blocked by SELinux.
+func (s *Session) SetPhysicalAddrs(cidrsCSV string) {
+	var parsed []physicalAddr
+	seen := map[string]bool{}
+	for _, item := range splitCSV(cidrsCSV) {
+		ip, ipnet, err := net.ParseCIDR(item)
+		if err != nil || ip == nil || ipnet == nil {
+			continue
+		}
+		ip4 := ip.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
+			continue
+		}
+		norm := (&net.IPNet{IP: ip4, Mask: ipnet.Mask}).String()
+		if seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		parsed = append(parsed, physicalAddr{ip: ip4, cidr: norm})
+	}
+	s.mu.Lock()
+	s.physicalAddrs = parsed
+	det := s.det
+	ph := s.ph
+	var my punch.NATInfo
+	if det != nil {
+		s.applyPhysicalAddrsLocked(det, nil)
+		my = s.buildPunchSelfLocked(det)
+	}
+	s.mu.Unlock()
+	if ph != nil && det != nil {
+		ph.UpdateSelf(my)
+	}
+}
+
+// protectedLocalIP asks the OS kernel for the physical source IPv4 used to
+// reach the STUN server, running SocketProtector before connect() so an active
+// Android VPN tunnel never hijacks the route lookup.
+func (s *Session) protectedLocalIP() net.IP {
+	s.mu.Lock()
+	addr := s.cfg.STUNAddr
+	p := s.protector
+	ipnet := s.ipnet
+	s.mu.Unlock()
+	if addr == "" {
+		return nil
+	}
+	d := net.Dialer{
+		Control: func(_, _ string, rc syscall.RawConn) error {
+			if p != nil {
+				_ = rc.Control(func(fd uintptr) { p.Protect(int(fd)) })
+			}
+			return nil
+		},
+	}
+	c, err := d.Dial("udp4", addr)
+	if err != nil {
+		return nil
+	}
+	defer c.Close()
+	ua, ok := c.LocalAddr().(*net.UDPAddr)
+	if !ok || ua == nil || ua.IP == nil {
+		return nil
+	}
+	ip4 := ua.IP.To4()
+	if ip4 == nil || ip4.IsUnspecified() || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || insideNet(ipnet, ip4) {
+		return nil
+	}
+	return ip4
+}
+
+// applyPhysicalAddrsLocked folds any OS-supplied physical addresses (and an
+// optional freshly resolved primary IP) into det. Caller holds s.mu.
+func (s *Session) applyPhysicalAddrsLocked(det *stun.Detection, primaryIP net.IP) {
+	if det == nil {
+		return
+	}
+	port := 0
+	if det.LocalAddr != nil && det.LocalAddr.Port > 0 {
+		port = det.LocalAddr.Port
+	} else if ua := localUDP(s.conn); ua != nil && ua.Port > 0 {
+		port = ua.Port
+	}
+	if primaryIP != nil && port > 0 {
+		det.LocalAddr = &net.UDPAddr{IP: primaryIP, Port: port}
+	}
+	if len(s.physicalAddrs) == 0 {
+		return
+	}
+	// Drop any physical entries falling inside the virtual mesh subnet.
+	var valid []physicalAddr
+	for _, pa := range s.physicalAddrs {
+		if insideNet(s.ipnet, pa.ip) {
+			continue
+		}
+		valid = append(valid, pa)
+	}
+	if len(valid) == 0 {
+		return
+	}
+	if det.LocalAddr == nil || det.LocalAddr.IP == nil || det.LocalAddr.IP.IsUnspecified() || insideNet(s.ipnet, det.LocalAddr.IP) {
+		if port > 0 {
+			det.LocalAddr = &net.UDPAddr{IP: valid[0].ip, Port: port}
+		}
+	} else if primaryIP == nil {
+		// Ensure det.LocalAddr isn't stuck on an IP that no longer exists in valid
+		// when the OS supplied a fresh physical interface list.
+		matched := false
+		for _, pa := range valid {
+			if pa.ip.Equal(det.LocalAddr.IP) {
+				matched = true
+				break
+			}
+		}
+		if !matched && port > 0 {
+			det.LocalAddr = &net.UDPAddr{IP: valid[0].ip, Port: port}
+		}
+	}
+	if port <= 0 {
+		return
+	}
+	var addrs []*net.UDPAddr
+	var cidrs []string
+	seenIP := map[string]bool{}
+	seenCIDR := map[string]bool{}
+	if det.LocalAddr != nil && det.LocalAddr.IP != nil && !det.LocalAddr.IP.IsUnspecified() && !insideNet(s.ipnet, det.LocalAddr.IP) {
+		ip4 := det.LocalAddr.IP.To4()
+		if ip4 != nil {
+			seenIP[ip4.String()] = true
+			addrs = append(addrs, &net.UDPAddr{IP: ip4, Port: port})
+		}
+	}
+	for _, pa := range valid {
+		if !seenCIDR[pa.cidr] {
+			seenCIDR[pa.cidr] = true
+			cidrs = append(cidrs, pa.cidr)
+		}
+		if !seenIP[pa.ip.String()] {
+			seenIP[pa.ip.String()] = true
+			addrs = append(addrs, &net.UDPAddr{IP: pa.ip, Port: port})
+		}
+	}
+	det.LocalAddrs = addrs
+	det.LocalCIDRs = cidrs
+}
+
+// buildPunchSelfLocked builds our punch.NATInfo from det. Caller holds s.mu.
+func (s *Session) buildPunchSelfLocked(det *stun.Detection) punch.NATInfo {
+	privateAddr := det.LocalAddr
+	if privateAddr == nil {
+		privateAddr = localUDP(s.conn)
+	}
+	my := punch.NATInfo{
+		Type:        det.NATType,
+		PrivateAddr: privateAddr,
+	}
+	if det.MappedAddr != nil {
+		my.PublicAddr = det.MappedAddr
+	}
+	my.PortDelta = det.PortDelta
+	my.PortStep = det.PortStep
+	my.UPnPAddr = det.UPnPAddr
+	my.IPv6Addr = det.IPv6Addr
+	my.PrivateCIDRs = parseCIDRs(det.LocalCIDRs)
+	for _, a := range det.LocalAddrs {
+		if a == nil || insideNet(s.ipnet, a.IP) {
+			continue
+		}
+		if det.LocalAddr == nil || !a.IP.Equal(det.LocalAddr.IP) {
+			my.ExtraPrivateAddrs = append(my.ExtraPrivateAddrs, a)
+		}
+	}
+	my.VirtualCIDR = s.ipnet
+	return my
 }
 
 // AttachTUN attaches a raw TUN file descriptor (e.g. Android VpnService) and
@@ -806,7 +992,8 @@ func (s *Session) reconnectSignaling(room string) {
 		}
 		s.serveSignaling(sig, room)
 		s.debugf("p2p: signaling reconnected")
-		// The anchor may have moved while we had no way to report it.
+		// The anchor and local interface may have moved while we had no way to report it.
+		s.refreshLocalAddrs()
 		s.refreshMapping()
 		s.mu.Lock()
 		peers := make([]string, 0, len(s.peers))
@@ -865,7 +1052,13 @@ func (s *Session) run(room string) {
 	if err != nil {
 		det = &stun.Detection{NATType: stun.NatUnknown, LocalAddr: localUDP(s.conn)}
 	}
+	if ip := s.protectedLocalIP(); ip != nil {
+		if ua := localUDP(s.conn); ua != nil && ua.Port > 0 {
+			det.LocalAddr = &net.UDPAddr{IP: ip, Port: ua.Port}
+		}
+	}
 	s.mu.Lock()
+	s.applyPhysicalAddrsLocked(det, nil)
 	s.det = det
 	s.mu.Unlock()
 	if m := det.Method(); m != "" {
@@ -920,38 +1113,9 @@ func (s *Session) run(room string) {
 	s.mu.Unlock()
 
 	// 4. Punch engine over the same UDP socket.
-	// det.LocalAddr already resolves the wildcard socket address to a concrete
-	// LAN IP when possible; fall back to the raw socket address only if needed.
-	privateAddr := det.LocalAddr
-	if privateAddr == nil {
-		privateAddr = localUDP(s.conn)
-	}
-	my := punch.NATInfo{
-		Type:        det.NATType,
-		PrivateAddr: privateAddr,
-	}
-	if det.MappedAddr != nil {
-		my.PublicAddr = det.MappedAddr
-	}
-	my.PortDelta = det.PortDelta
-	my.PortStep = det.PortStep
-	my.UPnPAddr = det.UPnPAddr
-	my.IPv6Addr = det.IPv6Addr
-	my.PrivateCIDRs = parseCIDRs(det.LocalCIDRs)
-	// The room's own subnet decides which of our addresses are mesh addresses
-	// rather than physical ones. A node with its tunnel up has the virtual address
-	// on an interface, and enumerateLocalAddrs cannot tell that apart -- without
-	// this filter our own VIP would be announced as a "LAN address" and a peer
-	// answering through its TUN would be classified as a LAN path.
-	for _, a := range det.LocalAddrs {
-		if a == nil || insideNet(s.ipnet, a.IP) {
-			continue
-		}
-		if det.LocalAddr == nil || !a.IP.Equal(det.LocalAddr.IP) {
-			my.ExtraPrivateAddrs = append(my.ExtraPrivateAddrs, a)
-		}
-	}
-	my.VirtualCIDR = s.ipnet
+	s.mu.Lock()
+	my := s.buildPunchSelfLocked(det)
+	s.mu.Unlock()
 
 	ph := punch.New(s.conn, s.id, my, punch.Config{
 		PortPrediction:    s.cfg.PortPrediction,
@@ -1331,9 +1495,42 @@ func (s *Session) punchSync(peerID protocol.PeerID, remeasure bool) {
 // stale -- peers still aim at the mapping we had on the old network. So: measure
 // once, then tell every peer. A rebuild, by contrast, costs the whole room a fresh
 // hole-punch and shows the server a needless leave/join pair.
+func (s *Session) refreshLocalAddrs() {
+	ip := s.protectedLocalIP()
+	s.mu.Lock()
+	det := s.det
+	ph := s.ph
+	var my punch.NATInfo
+	if det != nil {
+		s.applyPhysicalAddrsLocked(det, ip)
+		my = s.buildPunchSelfLocked(det)
+	}
+	s.mu.Unlock()
+	if ph != nil && det != nil {
+		ph.UpdateSelf(my)
+	}
+}
+
 func (s *Session) RefreshNetwork() {
-	// One measurement for the whole room: the answer describes us, not the peer.
+	// Refresh both our local physical addresses and our public STUN mapping,
+	// push the updated self-view into the punch engine, immediately probe peers
+	// over the new interface, and announce the updated candidate to every peer.
+	s.refreshLocalAddrs()
 	s.refreshMapping()
+	s.mu.Lock()
+	det := s.det
+	ph := s.ph
+	var my punch.NATInfo
+	if det != nil {
+		my = s.buildPunchSelfLocked(det)
+	}
+	s.mu.Unlock()
+	if ph != nil {
+		if det != nil {
+			ph.UpdateSelf(my)
+		}
+		ph.ProbeNow()
+	}
 	for _, id := range s.knownPeerIDs() {
 		s.punchSync(id, false)
 	}
