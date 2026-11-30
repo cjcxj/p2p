@@ -228,7 +228,7 @@ fun PhasePill(phase: SessionPhase, tunnelOn: Boolean) {
         SessionPhase.Connected -> if (tunnelOn) {
             Quad("组网已连通", ext.success, ext.successContainer, ext.onSuccessContainer)
         } else {
-            Quad("会话在线", ext.success, ext.successContainer, ext.onSuccessContainer)
+            Quad("开启网卡中", ext.warning, ext.warningContainer, ext.onWarningContainer)
         }
         SessionPhase.Connecting -> Quad("接入中", ext.warning, ext.warningContainer, ext.onWarningContainer)
         SessionPhase.Failed -> Quad("连接失败", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
@@ -241,7 +241,7 @@ fun PhasePill(phase: SessionPhase, tunnelOn: Boolean) {
         dotColor = dot,
         containerColor = animBg,
         contentColor = fg,
-        pulsing = phase == SessionPhase.Connecting,
+        pulsing = phase == SessionPhase.Connecting || (phase == SessionPhase.Connected && !tunnelOn),
     )
 }
 

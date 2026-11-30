@@ -14,14 +14,11 @@ import android.os.PowerManager
 import android.util.Log
 
 /**
- * 与 VPN 无关的会话保活前台服务。
+ * 组网保活前台服务。
  *
- * 解决了原先锁和前台服务都挂在 [MeshVpnService] 上的两个缺口：
- * 1. 只进房、不开虚拟网卡的纯会话/消息模式下，原先没有前台服务也没有唤醒锁，灭屏后 CPU 立刻休眠；
- * 2. 开房后再把虚拟网卡关掉时，原先会 stopVpnService 并一起放掉锁，导致房间会话断连。
- *
- * 现在由本服务严格跟随「房间会话」生命周期持有 [PowerManager.PARTIAL_WAKE_LOCK]，
- * 离开房间或从通知栏点击断开时再统一释放。
+ * 严格跟随「组网会话」生命周期持有 [PowerManager.PARTIAL_WAKE_LOCK] 与粘性保活，
+ * 进程被系统重启时通过 [MeshController.restoreIfWanted] 自动恢复房间与虚拟网卡。
+ * 只有用户主动离开房间或从通知栏点击断开时才统一释放。
  */
 class MeshSessionService : Service() {
 
@@ -89,7 +86,7 @@ class MeshSessionService : Service() {
             acquire(MAX_WAKE_MS)
         }
         runCatching { meshController(this).setWakeLockHeld(true) }
-        log("已持有会话级部分唤醒锁（纯会话与灭屏保活已生效）")
+        log("已持有组网部分唤醒锁（后台与灭屏保活已生效）")
     }
 
     private fun releaseWakeLock() {
@@ -131,8 +128,8 @@ class MeshSessionService : Service() {
         val ipPart = st?.localIp?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""
         val modePart = when (st?.tunnel) {
             TunnelPhase.On -> "虚拟网卡运行中 · 直连 ${st.directPeers}/${st.peers.size}"
-            TunnelPhase.Starting -> "虚拟网卡启动中…"
-            else -> "纯会话保活中（直连 ${st?.directPeers ?: 0}/${st?.peers?.size ?: 0}）"
+            TunnelPhase.Starting -> "虚拟网卡启动中 · 直连 ${st.directPeers}/${st.peers.size}"
+            else -> "虚拟网卡准备中 · 直连 ${st?.directPeers ?: 0}/${st?.peers?.size ?: 0}"
         }
 
         val contentIntent = PendingIntent.getActivity(

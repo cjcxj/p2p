@@ -53,7 +53,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -84,7 +83,7 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(controller: MeshController, requestVpn: () -> Unit) {
+fun MainScreen(controller: MeshController, onStartMesh: () -> Unit) {
     val state by controller.state.collectAsState()
     val logs by controller.logs.collectAsState()
     val messages by controller.messages.collectAsState()
@@ -110,13 +109,14 @@ fun MainScreen(controller: MeshController, requestVpn: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text("P2P 组网", fontWeight = FontWeight.Bold)
-                        if (state.config.room.isNotBlank()) {
+                        val displayRoom = state.joinedRoom.ifEmpty { state.config.room }
+                        if (displayRoom.isNotBlank()) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(
-                                    text = "#${state.config.room}",
+                                    text = "#$displayRoom",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -176,25 +176,13 @@ fun MainScreen(controller: MeshController, requestVpn: () -> Unit) {
                             if (!state.config.isValid) {
                                 Toast.makeText(context, "请先填写服务器与房间或导入 p2p:// 链接", Toast.LENGTH_SHORT).show()
                                 showSettings = true
-                            } else if (state.hasSession) {
+                            } else if (state.hasSession && state.tunnel != TunnelPhase.Off) {
                                 controller.reconnect()
                             } else {
-                                controller.connect()
+                                onStartMesh()
                             }
                         },
                         onDisconnect = { controller.disconnect() },
-                        onTunnel = { on ->
-                            if (on) {
-                                if (!state.config.isValid) {
-                                    Toast.makeText(context, "请先配置服务器与房间", Toast.LENGTH_SHORT).show()
-                                    showSettings = true
-                                } else {
-                                    requestVpn()
-                                }
-                            } else {
-                                controller.setTunnel(false)
-                            }
-                        },
                         onOpenSettings = { showSettings = true },
                     )
                     1 -> PeersTab(state) { row -> detail = row }
@@ -243,7 +231,6 @@ private fun OverviewDashboard(
     state: MeshUiState,
     onConnectOrReconnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onTunnel: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -309,9 +296,16 @@ private fun OverviewDashboard(
                     )
                     Text(
                         text = when {
-                            state.localIp.isNotEmpty() -> "子网 ${state.subnet.ifEmpty { "10.9.0.0/24" }} · 点击 IP 可复制"
-                            state.hasSession -> "房间 #${state.joinedRoom.ifEmpty { state.config.room }} · 纯直连 WireGuard 打洞"
-                            state.config.isValid -> "未接入 · 将进入 #${state.config.room}"
+                            state.localIp.isNotEmpty() -> {
+                                val tunPart = when (state.tunnel) {
+                                    TunnelPhase.On -> " · 网卡 ${state.tunName.ifEmpty { "p2p-tun" }}"
+                                    TunnelPhase.Starting -> " · 正在开启虚拟网卡…"
+                                    TunnelPhase.Off -> " · 虚拟网卡未启动"
+                                }
+                                "子网 ${state.subnet.ifEmpty { "10.9.0.0/24" }}$tunPart · 点击 IP 可复制"
+                            }
+                            state.hasSession -> "房间 #${state.joinedRoom.ifEmpty { state.config.room }} · WireGuard 打洞直连"
+                            state.config.isValid -> "未接入 · 将进入 #${state.config.room} 并自动开启虚拟网卡"
                             else -> "点击下方按钮填写或粘贴 p2p:// 分享链接"
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -358,7 +352,14 @@ private fun OverviewDashboard(
                                 )
                                 Spacer(Modifier.width(8.dp))
                             }
-                            Text(if (state.hasSession) "重连会话" else "接入房间", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    !state.hasSession -> "接入组网"
+                                    state.tunnel == TunnelPhase.Off -> "开启虚拟网卡"
+                                    else -> "重连组网"
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                         if (state.hasSession) {
                             OutlinedButton(
@@ -410,60 +411,7 @@ private fun OverviewDashboard(
             )
         }
 
-        // 3. 虚拟网卡控制卡
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, ext.cardBorder),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "WireGuard 虚拟网卡",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (state.tunnel == TunnelPhase.On) {
-                            Surface(
-                                color = ext.successContainer,
-                                shape = RoundedCornerShape(6.dp),
-                            ) {
-                                Text(
-                                    text = state.tunName.ifEmpty { "p2p-tun" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = ext.onSuccessContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                    Hint(
-                        when (state.tunnel) {
-                            TunnelPhase.On -> "本机已获得虚拟 IP，可直接 ping 或访问对端端口"
-                            TunnelPhase.Starting -> "正在向系统请求 VPN 接口…"
-                            TunnelPhase.Off -> "开启后建立隧道；关闭仅收起网卡，房间会话与唤醒锁保持"
-                        }
-                    )
-                }
-                if (state.tunnel == TunnelPhase.Starting) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                } else {
-                    Switch(
-                        checked = state.tunnel != TunnelPhase.Off,
-                        onCheckedChange = onTunnel,
-                        enabled = !state.busy,
-                    )
-                }
-            }
-        }
-
-        // 4. 链路详情与快速分享
+        // 3. 链路详情与快速分享
         SectionCard(
             title = "会话与策略参数",
             trailing = {
@@ -671,7 +619,7 @@ private fun ToolsTab(state: MeshUiState, messages: List<PeerMessage>, controller
         }
 
         SectionCard(
-            title = "直连房间消息（无网卡也可测）",
+            title = "直连房间消息",
             trailing = {
                 if (messages.isNotEmpty()) {
                     TextButton(onClick = { controller.clearMessages() }) { Text("清空") }
@@ -679,7 +627,7 @@ private fun ToolsTab(state: MeshUiState, messages: List<PeerMessage>, controller
             },
         ) {
             if (messages.isEmpty()) {
-                Hint("不开虚拟网卡也可在此收发端到端加密消息，验证纯会话保活与打洞连通。")
+                Hint("接入组网后可直接收发端到端加密消息。")
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     messages.takeLast(8).forEach { msg ->

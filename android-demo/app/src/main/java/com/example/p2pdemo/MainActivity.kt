@@ -46,10 +46,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         askNotificationPermission()
         val controller = meshController(this)
-        handleIncomingIntent(intent, controller)
+        val handledDeepLink = handleIncomingIntent(intent, controller)
+        if (!handledDeepLink && Prefs.sessionWanted(this) && !controller.state.value.hasSession) {
+            if (runCatching { VpnService.prepare(this) == null }.getOrDefault(false)) {
+                controller.restoreIfWanted()
+            }
+        }
         setContent {
             MeshTheme {
-                MainScreen(controller = controller, requestVpn = { requestVpn(controller) })
+                MainScreen(controller = controller, onStartMesh = { startMesh(controller) })
             }
         }
     }
@@ -60,24 +65,27 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent, meshController(this))
     }
 
-    private fun handleIncomingIntent(intent: Intent?, controller: MeshController) {
-        val uri = intent?.data ?: return
-        if (!uri.scheme.equals("p2p", ignoreCase = true)) return
+    private fun handleIncomingIntent(intent: Intent?, controller: MeshController): Boolean {
+        val uri = intent?.data ?: return false
+        if (!uri.scheme.equals("p2p", ignoreCase = true)) return false
+        var imported = false
         controller.importP2pUrl(uri.toString())
             .onSuccess { cfg ->
+                imported = true
                 Toast.makeText(this, "已导入房间 ${cfg.room}（${cfg.serverAddr}）", Toast.LENGTH_SHORT).show()
+                startMesh(controller)
             }
             .onFailure { err ->
                 Toast.makeText(this, err.message ?: "p2p:// 链接无效", Toast.LENGTH_SHORT).show()
             }
         intent.data = null
+        return imported
     }
 
     /**
-     * 开虚拟网卡：先问系统要权限，再把服务拉起来。
-     * 服务只负责提供 protect/establish 能力，连房间和挂隧道由控制器的 startAll 完成。
+     * 接入组网：先确认 VPN 权限，拿到后立刻入房并自动拉起虚拟网卡。
      */
-    private fun requestVpn(controller: MeshController) {
+    private fun startMesh(controller: MeshController) {
         val consentIntent = try {
             VpnService.prepare(this)
         } catch (e: Exception) {
@@ -85,10 +93,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (consentIntent == null) {
-            MeshVpnService.start(this)
+            controller.startAll()
             return
         }
-        pendingAfterConsent = { MeshVpnService.start(this) }
+        pendingAfterConsent = { controller.startAll() }
         try {
             consent.launch(consentIntent)
         } catch (e: Exception) {
