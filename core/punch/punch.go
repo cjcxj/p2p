@@ -810,6 +810,8 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 			if s := escalateStage(time.Since(start), escalateAfter); s > stage {
 				stage = s
 				planInfo.Type = stun.NatSymmetric
+				// lan+public 已经试够了：此后才允许宽喷（同出口限制见 planTargets）。
+				planInfo.Escalated = true
 				if stage >= 2 {
 					planMy.Type = stun.NatSymmetric
 				}

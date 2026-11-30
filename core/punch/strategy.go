@@ -87,6 +87,13 @@ type NATInfo struct {
 	// leg covers the whole block (bounded by Config.SprayIPMax), which turns
 	// "we happened to sample the right IP" into a deterministic hit.
 	PoolCIDR *net.IPNet
+	// SameEgress means the peer's public address equals ours: both nodes sit behind
+	// the same NAT, so they are very likely on the same LAN. Planning a thousand
+	// public ports in that case means spraying our own router.
+	SameEgress bool
+	// Escalated is set once a lan+public-only plan has already failed: "there is no
+	// usable LAN path" is a measurement by then, and the wide plan is allowed.
+	Escalated bool
 	// UPnPAddr is an address this peer pinned on its own gateway (NAT-PMP or
 	// UPnP IGD). It is a deterministic target that needs no port guess to
 	// collide with, so it is probed alongside the punched candidates whenever
@@ -399,6 +406,18 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 	// that probe also comes back empty: escalation forces the peer to symmetric,
 	// which switches the shortcut off and restores the full plan.
 	if len(eps) > 0 && !isHardNAT(peer.Type) && !isHardNAT(my.Type) {
+		if peer.PublicAddr != nil {
+			eps = append(eps, Endpoint{Addr: peer.PublicAddr, Kind: "public", Order: order})
+		}
+		return eps
+	}
+
+	// Same egress: the peer's public address is ours, so both nodes sit behind the
+	// same NAT and very likely on the same LAN. This is the one case where a wide
+	// plan is actively harmful -- it fires at our own router and, on a home
+	// CGNAT, cannot land anyway. Plan lan + the plain public probe only; the wide
+	// plan returns once escalation has proven there is no LAN path.
+	if peer.SameEgress && !peer.Escalated {
 		if peer.PublicAddr != nil {
 			eps = append(eps, Endpoint{Addr: peer.PublicAddr, Kind: "public", Order: order})
 		}

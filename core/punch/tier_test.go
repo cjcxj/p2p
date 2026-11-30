@@ -469,3 +469,58 @@ func TestPrivateUPnPMappingIsNotATarget(t *testing.T) {
 		}
 	}
 }
+
+// 同出口（对端公网 IP 就是我们的公网 IP）意味着两台多半在同一张局域网里。这时宽喷等于
+// 朝自家路由器开火，命中不了还把全屋网络拖慢——只允许 lan + 一个 public 探测。
+func TestSameEgressPeerDoesNotSprayOurOwnRouter(t *testing.T) {
+	lan := &net.IPNet{IP: net.ParseIP("192.168.123.0").To4(), Mask: net.CIDRMask(24, 32)}
+	my := NATInfo{
+		Type:         stun.NatPortRestrictedCone,
+		PrivateAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.123.95").To4(), Port: 30000},
+		PrivateCIDRs: []*net.IPNet{lan},
+		PublicAddr:   &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7516},
+	}
+	peer := NATInfo{
+		Type:         stun.NatSymmetric, // 正是现场那台被判成对称的
+		SameEgress:   true,
+		PublicAddr:   &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7520},
+		PrivateAddr:  &net.UDPAddr{IP: net.ParseIP("192.168.123.160").To4(), Port: 30001},
+		PrivateCIDRs: []*net.IPNet{lan},
+	}
+	var kinds []string
+	for _, e := range planTargets(my, peer, Config{EnableLAN: true, PredictionSockets: 8, SymmetricSpray: 512}, 0) {
+		kinds = append(kinds, e.Kind)
+	}
+	for _, k := range kinds {
+		if k != "lan" && k != "public" {
+			t.Fatalf("plan kinds = %v: a same-egress peer must only get lan+public", kinds)
+		}
+	}
+	if len(kinds) == 0 {
+		t.Fatal("same-egress plan is empty")
+	}
+}
+
+// 但升级之后要能放行：那时"没有 LAN"已经被实测证伪，继续只试 lan+public 会把 hunt 困死。
+func TestEscalatedSameEgressGetsTheWidePlan(t *testing.T) {
+	my := NATInfo{
+		Type:        stun.NatPortRestrictedCone,
+		PrivateAddr: &net.UDPAddr{IP: net.ParseIP("192.168.123.95").To4(), Port: 30000},
+		PublicAddr:  &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7516},
+	}
+	peer := NATInfo{
+		Type:       stun.NatSymmetric,
+		SameEgress: true,
+		Escalated:  true,
+		PublicAddr: &net.UDPAddr{IP: net.ParseIP("223.73.212.201").To4(), Port: 7520},
+	}
+	hasSpray := false
+	for _, e := range planTargets(my, peer, Config{EnableLAN: true, PredictionSockets: 8, SymmetricSpray: 512}, 1) {
+		if e.Kind == "spray" {
+			hasSpray = true
+		}
+	}
+	if !hasSpray {
+		t.Fatal("after escalation the wide plan must come back")
+	}
+}
