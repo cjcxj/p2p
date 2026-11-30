@@ -185,11 +185,13 @@ func (s *Session) SetPhysicalAddrs(cidrsCSV string) {
 		if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
 			continue
 		}
-		norm := (&net.IPNet{IP: ip4, Mask: ipnet.Mask}).String()
-		if seen[norm] {
+		netIP := ip4.Mask(ipnet.Mask)
+		norm := (&net.IPNet{IP: netIP, Mask: ipnet.Mask}).String()
+		key := ip4.String() + "|" + norm
+		if seen[key] {
 			continue
 		}
-		seen[norm] = true
+		seen[key] = true
 		parsed = append(parsed, physicalAddr{ip: ip4, cidr: norm})
 	}
 	s.mu.Lock()

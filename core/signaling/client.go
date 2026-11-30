@@ -246,7 +246,7 @@ func (c *Client) Run() {
 	// periodic heartbeat: lets the server reap us if the TCP half-opens, and each
 	// beat brings back the authoritative member list so a missed broadcast cannot
 	// leave this client showing a peer that has been gone for a while.
-	c.markReceived()
+	c.lastRecv.Store(time.Now().UnixNano())
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	done := make(chan struct{})

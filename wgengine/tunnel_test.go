@@ -104,6 +104,8 @@ func puncher(t testing.TB, c *net.UDPConn, id protocol.PeerID) *punch.Punch {
 // engine owns, with the hole already punched.
 type pair struct {
 	tunA, tunB *FakeTUN
+	tA, tB     *Tunnel
+	pubA, pubB string
 	addA, addB func(initiator bool) error
 	pa, pb     *punch.Punch
 	idA, idB   protocol.PeerID
@@ -168,6 +170,8 @@ func dial(t testing.TB) *pair {
 
 	return &pair{
 		tunA: tunA, tunB: tunB,
+		tA: tA, tB: tB,
+		pubA: pubA, pubB: pubB,
 		pa: pa, pb: pb,
 		idA: idA, idB: idB,
 		addA: func(initiator bool) error {
@@ -359,64 +363,36 @@ func TestDemuxClassifier(t *testing.T) {
 }
 
 func TestHandshookReflectsRealHandshakeState(t *testing.T) {
-	sockA, sockB := listen(t), listen(t)
-	addrA := sockA.LocalAddr().(*net.UDPAddr)
-	addrB := sockB.LocalAddr().(*net.UDPAddr)
-	privA, pubA := keypair(t)
-	privB, pubB := keypair(t)
+	p := dial(t)
 
-	tunA, tunB := NewFakeTUN(1420), NewFakeTUN(1420)
-	tA := New(tunA, sockA, false)
-	tB := New(tunB, sockB, false)
-	t.Cleanup(func() {
-		tA.Stop()
-		tB.Stop()
-	})
-	if err := tA.Start(privA); err != nil {
-		t.Fatalf("start A: %v", err)
-	}
-	if err := tB.Start(privB); err != nil {
-		t.Fatalf("start B: %v", err)
-	}
-
-	if tA.Handshook(pubB) {
+	if p.tA.Handshook(p.pubB) {
 		t.Fatal("Handshook returned true for unknown peer")
 	}
-	if err := tA.AddPeer(pubB, addrB.String(), vipB.String(), true); err != nil {
-		t.Fatalf("addPeer A: %v", err)
+	if err := p.addA(false); err != nil {
+		t.Fatalf("addA: %v", err)
 	}
-	if tA.Handshook(pubB) {
+	if p.tA.Handshook(p.pubB) {
 		t.Fatal("Handshook returned true before handshake completed")
 	}
-	if err := tB.AddPeer(pubA, addrA.String(), vipA.String(), false); err != nil {
-		t.Fatalf("addPeer B: %v", err)
+
+	p.addPeers(t, true)
+	if !p.tunA.Inject(echoRequest(vipA, vipB, 64)) {
+		t.Fatal("inject failed")
+	}
+	select {
+	case <-p.tunB.Outbound():
+	case <-time.After(deliverBudget):
+		t.Fatal("tunnel never completed handshake")
 	}
 
-	want := echoRequest(vipA, vipB, 64)
-	deadline := time.Now().Add(deliverBudget)
-	for {
-		if !tunA.Inject(want) {
-			t.Fatal("inject failed")
-		}
-		select {
-		case <-tunB.Outbound():
-			goto handshook
-		case <-time.After(200 * time.Millisecond):
-			if time.Now().After(deadline) {
-				t.Fatal("tunnel never completed handshake")
-			}
-		}
+	if !p.tA.Handshook(p.pubB) || !p.tB.Handshook(p.pubA) {
+		t.Fatalf("Handshook = (%v, %v), want both true after packet crossed", p.tA.Handshook(p.pubB), p.tB.Handshook(p.pubA))
 	}
 
-handshook:
-	if !tA.Handshook(pubB) || !tB.Handshook(pubA) {
-		t.Fatalf("Handshook = (%v, %v), want both true after packet crossed", tA.Handshook(pubB), tB.Handshook(pubA))
-	}
-
-	if err := tA.AddPeer(pubB, "127.0.0.1:59999", vipB.String(), false); err != nil {
+	if err := p.tA.AddPeer(p.pubB, "127.0.0.1:59999", vipB.String(), false); err != nil {
 		t.Fatalf("re-addPeer A with new endpoint: %v", err)
 	}
-	if tA.Handshook(pubB) {
+	if p.tA.Handshook(p.pubB) {
 		t.Fatal("Handshook stayed true after endpoint change")
 	}
 }
