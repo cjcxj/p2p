@@ -9,6 +9,7 @@ package tundev
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // ruleName builds a unique, stable rule name for the given interface,
@@ -21,17 +22,31 @@ func ruleName(iface, proto, dir string) string {
 // ICMPv4 and all protocols, scoped to the virtual subnet (netsh supports no
 // interface= parameter for advfirewall; scope by remoteip instead). Requires
 // administrator privileges; a non-nil error is returned if a rule could not
-// be created.
+// be created. The eight netsh invocations run concurrently: serially they add
+// seconds to every tunnel start, which is noticeable at login.
 func AddInterfaceFirewallRules(iface, subnet string) error {
-	for _, proto := range []string{"ICMPv4", "TCP", "UDP", "ANY"} {
-		if err := addRule(iface, subnet, proto, true); err != nil {
-			return err
-		}
-		if err := addRule(iface, subnet, proto, false); err != nil {
-			return err
-		}
+	type job struct {
+		proto   string
+		inbound bool
 	}
-	return nil
+	var jobs []job
+	for _, proto := range []string{"ICMPv4", "TCP", "UDP", "ANY"} {
+		jobs = append(jobs, job{proto, true}, job{proto, false})
+	}
+	errCh := make(chan error, len(jobs))
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			if err := addRule(iface, subnet, j.proto, j.inbound); err != nil {
+				errCh <- err
+			}
+		}(j)
+	}
+	wg.Wait()
+	close(errCh)
+	return <-errCh
 }
 
 func addRule(iface, subnet, proto string, inbound bool) error {

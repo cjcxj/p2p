@@ -92,6 +92,7 @@ type Controller struct {
 	// come back by itself after a drop, while an explicit leave stays left.
 	autoReconnect    atomic.Bool
 	reconnectPending atomic.Bool
+	reconnectAttempt atomic.Int32
 	// logFile mirrors log entries to disk when running as a service (where
 	// there is no console and nobody can open the UI).
 	logFile *os.File
@@ -840,9 +841,12 @@ func (c *Controller) RunNATCheckAsync() {
 	}()
 }
 
-// scheduleAutoReconnect retries the session five seconds after a drop. It is
-// armed by Connect and disarmed by Disconnect, so an unattended service (or a
+// scheduleAutoReconnect retries the session after a drop. It is armed by
+// Connect and disarmed by Disconnect, so an unattended service (or a
 // login-started GUI) comes back by itself while an explicit leave stays left.
+// The delay ramps up: right after boot the network stack is often not ready
+// yet, and quick retries reach the first usable window seconds sooner than a
+// flat five-second wait.
 func (c *Controller) scheduleAutoReconnect() {
 	if !c.autoReconnect.Load() {
 		return
@@ -850,9 +854,15 @@ func (c *Controller) scheduleAutoReconnect() {
 	if !c.reconnectPending.CompareAndSwap(false, true) {
 		return
 	}
+	attempt := c.reconnectAttempt.Add(1)
+	delays := []time.Duration{time.Second, time.Second, 2 * time.Second, 3 * time.Second}
+	delay := delays[len(delays)-1]
+	if int(attempt) <= len(delays) {
+		delay = delays[attempt-1]
+	}
 	go func() {
 		defer c.reconnectPending.Store(false)
-		time.Sleep(5 * time.Second)
+		time.Sleep(delay)
 		if !c.autoReconnect.Load() {
 			return
 		}
@@ -907,6 +917,7 @@ func (l *sessionListener) OnEvent(event int, peerID string, data []byte) {
 		if msg == p2p.StateConnected {
 			c.state.Busy = false
 			c.state.Error = ""
+			c.reconnectAttempt.Store(0)
 			c.appendLogLocked("info", "已连接信令与打洞引擎")
 		} else if msg == p2p.StateFailed || msg == p2p.StateClosed {
 			c.state.Busy = false
