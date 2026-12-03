@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent, controller)
         setContent {
             MeshTheme {
-                MainScreen(controller = controller, requestVpn = { requestVpn(controller) })
+                MainScreen(controller = controller, onStartMesh = { startMesh(controller) })
             }
         }
     }
@@ -74,10 +74,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 开虚拟网卡：先问系统要权限，再把服务拉起来。
-     * 服务只负责提供 protect/establish 能力，连房间和挂隧道由控制器的 startAll 完成。
+     * 接入组网：先确认 VPN 授权，拿到后立刻入房并自动挂上虚拟网卡。
+     * 没有独立“开网卡”入口——接入即开网卡。
      */
-    private fun requestVpn(controller: MeshController) {
+    private fun startMesh(controller: MeshController) {
         val consentIntent = try {
             VpnService.prepare(this)
         } catch (e: Exception) {
@@ -85,10 +85,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (consentIntent == null) {
-            MeshVpnService.start(this)
+            controller.startAll()
             return
         }
-        pendingAfterConsent = { MeshVpnService.start(this) }
+        pendingAfterConsent = { controller.startAll() }
         try {
             consent.launch(consentIntent)
         } catch (e: Exception) {

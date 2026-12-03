@@ -10,6 +10,7 @@
 - **不变式 4「所有客户端视图来自同一份服务端快照」**：服务端处理 `MsgPing` 时单播回一份 `MsgMembers`，于是丢掉的 join/leave 广播会在下一个心跳被全量覆盖纠正；同时心跳 25s→10s、`idleTimeout` 75s→30s（EasyTier 是 3.5s/15s，这里取保守折中以免给共享服务器加太多流量）。
 - **`scripts/room-consistency.sh`**：端到端一致性检查，四步——全部入房 / 同设备第二条连接顶替 / 强杀重连 / 优雅离开释放延迟。它把「服务端 joined-resumed-left 重放」当作权威账本，与每个客户端自己事件流推出的房间视图逐一对比。`--self` 用本工作树构建的服务器（127.0.0.1:18080）跑，因此验证的是**代码**而不是云上部署的旧二进制；默认用云服务器 + adb 真机。写这个脚本的原因很直白：这类 bug 只有在"服务器账本 + 至少两个客户端视图"三处同时观察时才看得见，单进程单测看不见。
 - 测试：`TestSameDeviceReplacesItsPreviousConnection`（同 device 顶替、IP 不变、peer id 必须换新、旧连接被关闭、第三方视角只有一个成员）、`TestOtherDeviceDoesNotTakeOver`（不同 device 绝不能互相顶替）、`TestPingReturnsTheMemberSnapshot`（丢事件后靠心跳收敛）。真机自托管四步全过。
+- **取消安卓 app 的纯会话模式，接入即自动挂载虚拟网卡**：删掉「只连房间不开网卡」的入口（`MeshController.connect()` 与主界面网卡开关）——「接入组网」一次完成入房、VPN 授权与 TUN 挂载。`doSetTunnel` 在已获 VPN 授权时自动拉起 `MeshVpnService`（不需要用户再点一次开关）；打洞成功事件（`EventPeerConnected`）时若隧道尚未挂载（例如 VPN 曾被系统撤销）则自动补开。通知与界面文案同步移除「纯会话」措辞，`scripts/two-phones.sh` 依赖的「直连 n/m」格式保持不变。
 
 ## v0.30 (2026-11-29)
 - **修掉 v0.29「共享时隙预算」留下的实现错误**：`sendTurn` 原本**每个探测包等一次定时器**，而仿真里 `PunchPPS` 是刻意设成 1000000（不限速）的，槽位只有 1µs，Go 的定时器粒度在 Windows 上约 1ms——每包白睡一毫秒。实测同一组用例 59.44s 对基线 0.79s（慢 75 倍），并把三条按轮数收敛、按墙上时间超时的 `TestNat34*` 打成**假失败**（我一开始还把"看起来过了"信以为真，因为 `go test | tail` 吞掉了返回码）。现在债务累积在 `nextSlot`，只在欠账超过 `minPaceSleep`（2ms）时睡一次：上限依旧成立（1500pps 仍受限），没人要的高速路径不再逐包阻塞。回归 `TestSendTurnDoesNotSleepForSubGranularitySlots`（1e6 pps 下 20000 次预约 <50ms，旧实现约 20s）。对照方法记下来：把改动前的提交单独开 worktree 跑同一选择集——`17ef471` 13/13 过 128.5s，修完后本树 13/13 过 129.6s，时间曲线一致才算数。

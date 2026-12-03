@@ -1,6 +1,7 @@
 package com.example.p2pdemo
 
 import android.content.Context
+import android.net.VpnService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,10 +23,11 @@ import p2p.SocketProtector
 import java.util.UUID
 
 /**
- * 全应用唯一的组网会话控制器。
+ * 全应用唯一的组网会话控制器（接入即自动开启 WireGuard 虚拟网卡，不设纯会话模式）。
  *
- * - 会话级灭屏保活由 [MeshSessionService] 承担（无论虚拟网卡是否开启都会持有 WakeLock）。
- * - 虚拟网卡能力由 [MeshVpnService] 通过 [VpnBridge] 借出；关闭网卡时只停 VPN 服务，不释放会话保活。
+ * - 会话级灭屏保活由 [MeshSessionService] 承担，严格跟随会话生命周期持有 WakeLock。
+ * - 虚拟网卡能力由 [MeshVpnService] 通过 [VpnBridge] 借出；[doSetTunnel] 在已获
+ *   VPN 授权时会自动拉起该服务，不需要用户单独点“开网卡”。
  * - [NetworkMonitor] 监听物理网络切换（Wi-Fi <-> 移动数据），刷新底层网络并在启用时防抖重连。
  */
 class MeshController(context: Context) {
@@ -94,7 +96,7 @@ class MeshController(context: Context) {
 
     // ---------- 对外动作 ----------
 
-    /** 一键接入：连上房间，再挂上虚拟网卡。 */
+    /** 接入组网：连上房间后自动拉起 VPN 服务并挂载 WireGuard 虚拟网卡。 */
     fun startAll() {
         scope.launch {
             val cfg = currentConfig()
@@ -105,11 +107,7 @@ class MeshController(context: Context) {
         }
     }
 
-    fun connect() {
-        scope.launch { lifecycle.withLock { doConnect(currentConfig()) } }
-    }
-
-    /** 重建会话（切网或手动刷新打洞通道时使用），若原先已开虚拟网卡则自动恢复。 */
+    /** 重建会话（切网或手动刷新打洞通道时使用），连接成功后自动恢复虚拟网卡。 */
     fun reconnect() {
         scope.launch {
             lifecycle.withLock {
@@ -118,14 +116,13 @@ class MeshController(context: Context) {
                     setError("服务器地址和房间名都不能为空")
                     return@withLock
                 }
-                val keepTunnel = _state.value.tunnel != TunnelPhase.Off || VpnBridge.available
                 log(LogKind.Info, "正在重建会话与打洞通道…")
                 if (_state.value.tunnel != TunnelPhase.Off) {
                     doSetTunnel(false, "重建会话前暂收虚拟网卡")
                 }
                 doDisconnect(stopSessionSvc = false)
                 val ok = doConnect(cfg)
-                if (ok && keepTunnel && VpnBridge.available) {
+                if (ok) {
                     doSetTunnel(true)
                 }
             }
@@ -145,17 +142,7 @@ class MeshController(context: Context) {
         }
     }
 
-    /** 只开关隧道，会话与灭屏唤醒锁保持——这是虚拟网卡开关的正确语义。 */
-    fun setTunnel(on: Boolean) {
-        scope.launch {
-            lifecycle.withLock {
-                if (doSetTunnel(on) && !on) stopVpnService()
-            }
-            MeshSessionService.updateStatus(appContext)
-        }
-    }
-
-    /** 系统撤销 VPN 权限或服务被外部停止时调，仅归零隧道状态而不拆掉房间会话。 */
+    /** 系统撤销 VPN 权限或服务被外部停止时调，归零隧道状态；下次直连事件会按授权自动补开。 */
     fun onVpnRevoked() {
         scope.launch {
             lifecycle.withLock {
@@ -468,10 +455,21 @@ class MeshController(context: Context) {
                 return false
             }
             updateState { copy(tunnel = TunnelPhase.Starting, error = "") }
-            if (!awaitBridge()) {
-                updateState { copy(tunnel = TunnelPhase.Off) }
-                setError("VPN 服务未就绪，权限可能被拒绝")
-                return false
+            if (!VpnBridge.available) {
+                // 已获授权（例如上次用户点“接入组网”时允许过 VPN）就直接把服务拉起来，
+                // 不需要再让用户点一次开关——这是“打洞成功即自动开网卡”的另一半。
+                val consentNeeded = runCatching { VpnService.prepare(appContext) != null }.getOrDefault(true)
+                if (consentNeeded) {
+                    updateState { copy(tunnel = TunnelPhase.Off) }
+                    setError("尚未获得 VPN 授权，请点「接入组网」允许创建 VPN")
+                    return false
+                }
+                MeshVpnService.start(appContext)
+                if (!awaitBridge()) {
+                    updateState { copy(tunnel = TunnelPhase.Off) }
+                    setError("VPN 服务启动超时，请检查后台服务限制")
+                    return false
+                }
             }
             val subnet = st.subnet.ifEmpty { s.subnet().orEmpty() }.ifEmpty { DEFAULT_SUBNET }
             val fd = VpnBridge.openTunFd(vip, subnet)
@@ -506,7 +504,7 @@ class MeshController(context: Context) {
         return true
     }
 
-    /** 服务启动与这里并发：等 capability 注册好，最多 2 秒。 */
+    /** 服务启动与这里并发：等 capability 注册好，最多 5 秒。 */
     private suspend fun awaitBridge(): Boolean {
         var waited = 0L
         while (!VpnBridge.available && waited < BRIDGE_TIMEOUT_MS) {
@@ -618,6 +616,12 @@ class MeshController(context: Context) {
                 log(LogKind.Info, "节点 ${e.peerID} 已连通：${linkOf(e.data)}")
                 snapshot()
                 MeshSessionService.updateStatus(appContext)
+                // 打洞成功后隧道必须就绪：若因 VPN 被撤销等原因还没挂上，这里按授权自动补开。
+                if (_state.value.tunnel == TunnelPhase.Off &&
+                    runCatching { VpnService.prepare(appContext) == null }.getOrDefault(false)
+                ) {
+                    scope.launch { lifecycle.withLock { doSetTunnel(true) } }
+                }
             }
 
             P2p.EventPathChanged -> {
@@ -701,7 +705,7 @@ class MeshController(context: Context) {
         private const val REFRESH_MS = 2_000L
         private const val VIP_TIMEOUT_MS = 30_000L
         private const val VIP_POLL_MS = 150L
-        private const val BRIDGE_TIMEOUT_MS = 2_000L
+        private const val BRIDGE_TIMEOUT_MS = 5_000L
         private const val BRIDGE_POLL_MS = 100L
         private const val NETWORK_SETTLE_MS = 2_000L
         private const val MAX_LOGS = 400

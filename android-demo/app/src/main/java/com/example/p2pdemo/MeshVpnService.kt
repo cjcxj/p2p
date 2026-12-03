@@ -18,9 +18,9 @@ import android.util.Log
 /**
  * 虚拟网卡的宿主。
  *
- * 这个服务只负责 Android VPN 系统能力——把 UDP socket 摘出隧道、用 [Builder]
- * 造一个 tun 描述符并维护底层物理网络列表——会话与灭屏保活（WakeLock）已独立
- * 交由 [MeshSessionService] 管理，因此关掉虚拟网卡开关不会打断房间会话或灭屏保活。
+ * 只负责 Android VPN 系统能力——把 UDP socket 摘出隧道、用 [Builder] 造一个 tun
+ * 描述符并维护底层物理网络列表——由 [MeshController] 在接入组网时自动拉起，
+ * 不再存在“只连房间不开网卡”的纯会话模式。
  */
 class MeshVpnService : VpnService(), VpnCapability {
 
@@ -36,14 +36,14 @@ class MeshVpnService : VpnService(), VpnCapability {
         }
         return when (intent?.action) {
             ACTION_STOP -> {
-                log("收到关闭虚拟网卡请求")
-                meshController(this).setTunnel(false)
+                log("收到停止请求，离开房间并释放虚拟网卡")
+                meshController(this).disconnect()
                 stopSelf()
                 START_NOT_STICKY
             }
             ACTION_START -> {
-                // 连房间和挂网卡都由控制器完成，它才知道现在用的是哪一个会话。
-                meshController(this).startAll()
+                // 服务只提供 protect/establish 能力；连房间与挂网卡由控制器完成，
+                // 它才知道现在用的是哪一个会话。这里启动即注册 VpnBridge 后原地等待。
                 START_NOT_STICKY
             }
             else -> {
@@ -171,12 +171,6 @@ class MeshVpnService : VpnService(), VpnCapability {
         val contentIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, MeshVpnService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -190,7 +184,6 @@ class MeshVpnService : VpnService(), VpnCapability {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
-            .addAction(0, "关闭网卡", stopIntent)
             .build()
     }
 

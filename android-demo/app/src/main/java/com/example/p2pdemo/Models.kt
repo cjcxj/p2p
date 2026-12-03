@@ -83,7 +83,7 @@ data class ConnProfile(
     val config: ConnConfig,
 )
 
-/** 纯会话/数据面消息记录（即使不开虚拟网卡也可以验证连通）。 */
+/** 直连房间的数据面消息记录。 */
 data class PeerMessage(
     val at: Long,
     val peerLabel: String,
