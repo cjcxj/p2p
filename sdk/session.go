@@ -879,7 +879,9 @@ func (s *Session) run(room string) {
 		if closed {
 			return
 		}
-		s.emit(EventError, "", []byte("signaling: connection closed ("+err.Error()+"); existing p2p links remain active"))
+		// Dedicated event: the data plane keeps running, so the session is
+		// still "connected", but room membership is stale from here on.
+		s.emit(EventSignalingLost, "", []byte("signaling: connection closed ("+err.Error()+"); existing p2p links remain active"))
 	}
 	go sig.Run()
 

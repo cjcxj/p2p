@@ -22,6 +22,12 @@ const (
 	// EventPathChanged: an already-connected peer switched transport; data
 	// carries the new transport ("punched").
 	EventPathChanged = 8
+	// EventSignalingLost: the signaling connection dropped while the mesh
+	// (punched links and TUN) kept running. The session stays "connected" --
+	// data paths do not share the signaling TCP -- but room membership is now
+	// stale: the server reaps this client and nobody sees joins or leaves.
+	// Unattended hosts should rebuild the session when they see this.
+	EventSignalingLost = 9
 )
 
 // Session states reported through EventStateChanged.

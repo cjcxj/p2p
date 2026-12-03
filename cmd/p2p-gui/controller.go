@@ -859,6 +859,13 @@ func (c *Controller) RunNATCheckAsync() {
 // yet, and quick retries reach the first usable window seconds sooner than a
 // flat five-second wait.
 func (c *Controller) scheduleAutoReconnect() {
+	c.scheduleReconnect(false)
+}
+
+// scheduleReconnect retries the session after a drop. force is used when the
+// data plane is alive but room membership went stale (signaling lost): the
+// phase still reads "connected", so the state check must be bypassed.
+func (c *Controller) scheduleReconnect(force bool) {
 	if !c.autoReconnect.Load() {
 		return
 	}
@@ -871,6 +878,9 @@ func (c *Controller) scheduleAutoReconnect() {
 	if int(attempt) <= len(delays) {
 		delay = delays[attempt-1]
 	}
+	if force && delay > 2*time.Second {
+		delay = 2 * time.Second
+	}
 	go func() {
 		defer c.reconnectPending.Store(false)
 		time.Sleep(delay)
@@ -881,14 +891,22 @@ func (c *Controller) scheduleAutoReconnect() {
 		if !st.Config.IsValid() {
 			return
 		}
+		rebuild := false
 		switch st.Phase {
 		case "failed", "closed", "idle":
-			c.mu.Lock()
-			c.appendLogLocked("info", "断线自动重连…")
-			c.mu.Unlock()
-			c.notify()
-			_ = c.Connect()
+			rebuild = true
 		}
+		if force {
+			rebuild = true
+		}
+		if !rebuild {
+			return
+		}
+		c.mu.Lock()
+		c.appendLogLocked("info", "断线自动重连…")
+		c.mu.Unlock()
+		c.notify()
+		_ = c.Connect()
 	}()
 }
 
@@ -957,6 +975,11 @@ func (l *sessionListener) OnEvent(event int, peerID string, data []byte) {
 	case p2p.EventError:
 		c.state.Error = msg
 		c.appendLogLocked("err", msg)
+	case p2p.EventSignalingLost:
+		// Data plane is still up, so the phase stays connected -- but the room
+		// view is frozen and the server will reap us. Rebuild the session.
+		c.appendLogLocked("warn", "信令连接已断开（直连链路保持），准备重建会话")
+		c.scheduleReconnect(true)
 	case p2p.EventDebug:
 		c.appendLogLocked("punch", msg)
 	}
