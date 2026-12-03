@@ -66,6 +66,11 @@ class MeshController(context: Context) {
      */
     private val deviceId: String by lazy { Prefs.deviceId(appContext) }
 
+    /** 房间里其他成员看到的名称；手机型号是最自然的默认值。 */
+    private val deviceName: String by lazy {
+        android.os.Build.MODEL?.trim().orEmpty().ifEmpty { "Android" }
+    }
+
     private var echoServer: TcpEchoServer? = null
     private var networkReconnectJob: Job? = null
 
@@ -390,7 +395,7 @@ class MeshController(context: Context) {
             runCatching { stale.disconnect() }
         }
         return try {
-            val s = Session(cfg.toP2p(deviceId), listener)
+            val s = Session(cfg.toP2p(deviceId, deviceName), listener)
             s.setSocketProtector(protector)
             session = s
             activeConfig = cfg
@@ -532,6 +537,7 @@ class MeshController(context: Context) {
                     PeerRow(
                         virtualIp = m.getVirtualIP().orEmpty(),
                         peerId = m.getPeerID().orEmpty(),
+                        name = m.getName().orEmpty(),
                         transport = m.getTransport().orEmpty(),
                         endpoint = m.getEndpoint().orEmpty(),
                         natType = m.getNATType().orEmpty(),

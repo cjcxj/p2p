@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 type PeerRow struct {
 	PeerID        string `json:"peerId"`
 	VirtualIP     string `json:"virtualIp"`
+	Name          string `json:"name"`
 	NATType       string `json:"natType"`
 	Transport     string `json:"transport"`
 	Endpoint      string `json:"endpoint"`
@@ -116,6 +118,12 @@ func NewController(cfgPath string) *Controller {
 	if c.state.Config.DeviceID == "" {
 		c.state.Config.DeviceID = randomHex(16)
 		c.saveLocked()
+	}
+	if c.state.Config.DeviceName == "" {
+		if host, err := os.Hostname(); err == nil {
+			c.state.Config.DeviceName = strings.TrimSpace(host)
+			c.saveLocked()
+		}
 	}
 	if echoOK {
 		c.appendLogLocked("info", fmt.Sprintf("本地 TCP 回声验证服务已监听 :%d", echoPort))
@@ -308,6 +316,7 @@ func toSDKConfig(cfg ConnConfig) *p2p.Config {
 	sc.STUNAddr = cfg.ServerAddr
 	sc.Token = cfg.Token
 	sc.DeviceID = cfg.DeviceID
+	sc.Name = cfg.DeviceName
 	sc.AuthUser = cfg.AuthUser
 	sc.AuthSecret = cfg.AuthSecret
 	sc.STUNSecondaries = cfg.STUNList
@@ -596,6 +605,7 @@ func (c *Controller) syncSession(sess *p2p.Session, gen uint64) {
 		rows = append(rows, PeerRow{
 			PeerID:        m.PeerID,
 			VirtualIP:     m.VirtualIP,
+			Name:          m.Name,
 			NATType:       m.NATType,
 			Transport:     m.Transport,
 			Endpoint:      m.Endpoint,

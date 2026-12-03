@@ -19,6 +19,8 @@ type ConnConfig struct {
 	// uses it to hand a reconnecting device its previous slot (and virtual IP)
 	// instead of keeping the half-open connection as a phantom member.
 	DeviceID              string `json:"deviceId"`
+	// DeviceName is the human-readable label announced to other room members.
+	DeviceName            string `json:"deviceName"`
 	AuthUser              string `json:"authUser"`
 	AuthSecret            string `json:"authSecret"`
 	STUNList              string `json:"stunList"`

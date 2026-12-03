@@ -32,6 +32,7 @@ const udpSocketBufferSize = 4 << 20
 type Member struct {
 	PeerID        string
 	VirtualIP     string
+	Name          string // device label announced by that node; may be empty
 	NATType       string
 	Transport     string
 	Endpoint      string // actual remote UDP endpoint (IP:port) when connected
@@ -96,6 +97,7 @@ type Session struct {
 type remote struct {
 	id        protocol.PeerID
 	vip       net.IP
+	name      string // device label from the member snapshot; may be empty
 	connected bool
 	transport string
 	endpoint  string // actual remote UDP endpoint (IP:port)
@@ -406,7 +408,7 @@ func (s *Session) MemberAt(i int) *Member {
 func (s *Session) memberList() []*Member {
 	out := make([]*Member, 0, len(s.peers))
 	for _, r := range s.peers {
-		m := &Member{PeerID: r.id.String(), Connected: r.connected, Transport: r.transport, Endpoint: r.endpoint, BytesSent: r.bytesSent, BytesReceived: r.bytesReceived}
+		m := &Member{PeerID: r.id.String(), Name: r.name, Connected: r.connected, Transport: r.transport, Endpoint: r.endpoint, BytesSent: r.bytesSent, BytesReceived: r.bytesReceived}
 		if r.vip != nil {
 			m.VirtualIP = r.vip.String()
 		}
@@ -653,9 +655,9 @@ func (s *Session) run(room string) {
 			ServerName:         s.cfg.TLSServerName,
 			InsecureSkipVerify: s.cfg.TLSInsecureSkipVerify,
 		}
-		sig, err = signaling.DialTLS(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, tlsCfg, s.cfg.DeviceID)
+		sig, err = signaling.DialTLS(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, tlsCfg, s.cfg.DeviceID, s.cfg.Name)
 	} else {
-		sig, err = signaling.Dial(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, s.cfg.DeviceID)
+		sig, err = signaling.Dial(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, s.cfg.DeviceID, s.cfg.Name)
 	}
 	if err != nil {
 		s.emit(EventError, "", []byte(err.Error()))
@@ -1265,6 +1267,7 @@ func (s *Session) syncMembers(list []protocol.MemberInfo) {
 		if ip != nil {
 			r.vip = ip
 		}
+		r.name = mi.Name
 		s.mu.Unlock()
 		if !ok {
 			s.onNewPeer(mi.PeerID)

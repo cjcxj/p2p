@@ -925,6 +925,11 @@
         </div>
       </div>
 
+      <div class="field-row">
+        <label class="field-label">本机节点名称（其他成员看到的名字）</label>
+        <input class="input" id="set-name" placeholder="例如：客厅台式机（留空则只显示地址）" />
+      </div>
+
       <div class="grid-3">
         <div class="field-row">
           <label class="field-label">房间令牌 Token (可选)</label>
@@ -1317,7 +1322,7 @@
 
       const top = document.createElement("div");
       top.className = "peer-ip";
-      top.textContent = row.virtualIp || "分配中…";
+      top.textContent = row.name ? row.name + " · " + (row.virtualIp || "分配中…") : (row.virtualIp || "分配中…");
 
       const tag = document.createElement("span");
       if (row.connected) {
@@ -1498,6 +1503,7 @@
   function fillSettingsForm(cfg) {
     $("set-server").value = cfg.serverAddr || "";
     $("set-room").value = cfg.room || "";
+    $("set-name").value = cfg.deviceName || "";
     $("set-token").value = cfg.token || "";
     $("set-user").value = cfg.authUser || "";
     $("set-secret").value = cfg.authSecret || "";
@@ -1523,6 +1529,7 @@
       ...base,
       serverAddr: $("set-server").value.trim(),
       room: $("set-room").value.trim(),
+      deviceName: $("set-name").value.trim(),
       token: $("set-token").value.trim(),
       authUser: $("set-user").value.trim(),
       authSecret: $("set-secret").value.trim(),

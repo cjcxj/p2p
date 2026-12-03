@@ -506,6 +506,14 @@ private fun PeerCard(row: PeerRow, selected: Boolean, onOpen: () -> Unit) {
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                     )
+                    if (row.name.isNotEmpty()) {
+                        Text(
+                            text = row.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                     LinkBadge(row)
                     if (selected) {
                         Surface(

@@ -18,6 +18,10 @@ type Config struct {
 	// it (a random UUID stored in app preferences is enough). Empty means the
 	// device is anonymous and every connection becomes a separate member.
 	DeviceID string
+	// Name is the human-readable label shown to other room members (hostname,
+	// phone model). Display-only, announced in MsgHello and carried in every
+	// member snapshot. Empty means peers see just the address.
+	Name string
 
 	// AuthUser is an optional username for per-user server authentication.
 	AuthUser string

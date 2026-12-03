@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -152,6 +153,22 @@ func (s *Server) logf(format string, args ...interface{}) {
 }
 
 // tokenState renders a room token for logs without leaking secrets.
+// cleanName bounds a client-announced display name: display-only, but it is
+// echoed to every other client, so keep it short and free of control bytes.
+func cleanName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if len(s) > 48 {
+		s = strings.ToValidUTF8(s[:48], "")
+	}
+	return s
+}
+
 func tokenState(token string) string {
 	if token == "" {
 		return "open"
@@ -237,7 +254,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	roomID := hello.Room
 	token := hello.Token
 
-	mem := &member{id: id, conn: conn, deviceID: hello.DeviceID}
+	mem := &member{id: id, conn: conn, deviceID: hello.DeviceID, name: cleanName(hello.Name)}
 
 	// One device is one member. A second connection carrying the same device id
 	// takes the slot back -- and with it the virtual address -- instead of adding

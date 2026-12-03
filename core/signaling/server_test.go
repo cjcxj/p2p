@@ -19,7 +19,7 @@ func TestServerMultiSTUNAndPunchSync(t *testing.T) {
 	defer srv.Close()
 
 	addr := srv.Addr().String()
-	c1, err := Dial(addr, "room-1", "", nil, "")
+	c1, err := Dial(addr, "room-1", "", nil, "", "")
 	if err != nil {
 		t.Fatalf("dial c1: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestServerMultiSTUNAndPunchSync(t *testing.T) {
 		}
 	}
 
-	c2, err := Dial(addr, "room-1", "", nil, "")
+	c2, err := Dial(addr, "room-1", "", nil, "", "")
 	if err != nil {
 		t.Fatalf("dial c2: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestSameDeviceReplacesItsPreviousConnection(t *testing.T) {
 	defer srv.Close()
 	addr := srv.Addr().String()
 
-	first, err := Dial(addr, "room-d", "", nil, "device-A")
+	first, err := Dial(addr, "room-d", "", nil, "device-A", "")
 	if err != nil {
 		t.Fatalf("dial first: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestSameDeviceReplacesItsPreviousConnection(t *testing.T) {
 	go func() { first.Run(); close(firstDone) }()
 	vip := first.VirtualIP()
 
-	second, err := Dial(addr, "room-d", "", nil, "device-A")
+	second, err := Dial(addr, "room-d", "", nil, "device-A", "")
 	if err != nil {
 		t.Fatalf("dial second with the same device id: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestSameDeviceReplacesItsPreviousConnection(t *testing.T) {
 	}
 
 	// A third client must see exactly one member for that device, plus itself.
-	third, err := Dial(addr, "room-d", "", nil, "device-B")
+	third, err := Dial(addr, "room-d", "", nil, "device-B", "")
 	if err != nil {
 		t.Fatalf("dial third: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestOtherDeviceDoesNotTakeOver(t *testing.T) {
 	defer srv.Close()
 	addr := srv.Addr().String()
 
-	a, err := Dial(addr, "room-x", "", nil, "device-1")
+	a, err := Dial(addr, "room-x", "", nil, "device-1", "")
 	if err != nil {
 		t.Fatalf("dial a: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestOtherDeviceDoesNotTakeOver(t *testing.T) {
 	aDone := make(chan struct{})
 	go func() { a.Run(); close(aDone) }()
 
-	b, err := Dial(addr, "room-x", "", nil, "device-2")
+	b, err := Dial(addr, "room-x", "", nil, "device-2", "")
 	if err != nil {
 		t.Fatalf("dial b: %v", err)
 	}
@@ -226,14 +226,14 @@ func TestPingReturnsTheMemberSnapshot(t *testing.T) {
 	defer srv.Close()
 	addr := srv.Addr().String()
 
-	a, err := Dial(addr, "room-s", "", nil, "")
+	a, err := Dial(addr, "room-s", "", nil, "", "")
 	if err != nil {
 		t.Fatalf("dial a: %v", err)
 	}
 	defer a.Close()
 	go a.Run()
 
-	b, err := Dial(addr, "room-s", "", nil, "")
+	b, err := Dial(addr, "room-s", "", nil, "", "")
 	if err != nil {
 		t.Fatalf("dial b: %v", err)
 	}

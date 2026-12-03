@@ -37,32 +37,31 @@ type Client struct {
 	OnClose func(err error)
 }
 
-// Dial connects to a signaling server over plain TCP and performs the hello
-// (and, when auth is provided, the mutual authentication) handshake.
 // Dial connects to a signaling server and performs the handshake. deviceID names
 // this device and is stable across processes and network changes: it is what lets
 // the server keep one device to one member instead of accumulating a phantom per
-// reconnect. Empty means the client has no device identity.
-func Dial(addr, room, token string, a *Auth, deviceID string) (*Client, error) {
+// reconnect. deviceName is the human-readable label peers will see; both may be
+// empty.
+func Dial(addr, room, token string, a *Auth, deviceID, deviceName string) (*Client, error) {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return handshake(conn, room, token, a, deviceID)
+	return handshake(conn, room, token, a, deviceID, deviceName)
 }
 
 // DialTLS connects to a signaling server over TLS and performs the same
 // handshake. The caller supplies the client TLS configuration (ServerName,
 // root CAs, InsecureSkipVerify, etc.).
-func DialTLS(addr, room, token string, a *Auth, cfg *tls.Config, deviceID string) (*Client, error) {
+func DialTLS(addr, room, token string, a *Auth, cfg *tls.Config, deviceID, deviceName string) (*Client, error) {
 	conn, err := tls.Dial("tcp", addr, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return handshake(conn, room, token, a, deviceID)
+	return handshake(conn, room, token, a, deviceID, deviceName)
 }
 
-func handshake(conn net.Conn, room, token string, a *Auth, deviceID string) (*Client, error) {
+func handshake(conn net.Conn, room, token string, a *Auth, deviceID, deviceName string) (*Client, error) {
 	c := &Client{conn: conn}
 
 	hello := protocol.Message{
@@ -70,6 +69,7 @@ func handshake(conn net.Conn, room, token string, a *Auth, deviceID string) (*Cl
 		Room:     room,
 		Token:    token,
 		DeviceID: deviceID,
+		Name:     deviceName,
 	}
 	clientNonce := ""
 	didAuth := false

@@ -18,7 +18,10 @@ type member struct {
 	// deviceID names the device this connection came from, empty when the client
 	// did not say. It is what keeps one phone to one member across reconnects.
 	deviceID string
-	mu       sync.Mutex // serialises writes to conn
+	// name is the human-readable label announced in MsgHello (hostname, phone
+	// model). Display-only; the server never interprets it.
+	name string
+	mu   sync.Mutex // serialises writes to conn
 	// replaced marks a connection that lost its slot to a newer connection of the
 	// same device. Its handler must then skip the leave path: the virtual address
 	// now belongs to the newcomer, and freeing it would evict a live member.
@@ -259,7 +262,7 @@ func (h *Hub) membersInfo(roomID string) []protocol.MemberInfo {
 	defer r.mu.Unlock()
 	out := make([]protocol.MemberInfo, 0, len(r.members))
 	for _, m := range r.members {
-		out = append(out, protocol.MemberInfo{PeerID: m.id.String(), VirtualIP: m.vip})
+		out = append(out, protocol.MemberInfo{PeerID: m.id.String(), VirtualIP: m.vip, Name: m.name})
 	}
 	return out
 }

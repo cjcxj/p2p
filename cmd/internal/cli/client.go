@@ -89,6 +89,7 @@ NAT traversal & STUN tuning:
   --escalate-ms <ms>        ms before cone peer escalates to plant+spray (default 2000)
   --device-id <id>          stable device identity: a reconnect replaces this
                             device's own member instead of adding a second one
+  --name <label>            human-readable name shown to other room members
   --peer-port-offset <n>    block spray offset from peer public port (default 20)
   --no-predict              disable symmetric-NAT port prediction
   --no-lan                  disable same-LAN shortcut
@@ -185,6 +186,7 @@ type clientOptions struct {
 	tlsServerName  string
 	tlsInsecure    bool
 	deviceID       string
+	name           string
 }
 
 func parseClientOptions(mode string, args []string) (*clientOptions, string, error) {
@@ -219,6 +221,8 @@ func parseClientOptions(mode string, args []string) (*clientOptions, string, err
 	// Stable device identity: two connections from the same device replace each
 	// other instead of piling up as separate members with separate addresses.
 	fs.StringVar(&opts.deviceID, "device-id", "", "")
+	// Human-readable label shown to other room members.
+	fs.StringVar(&opts.name, "name", "", "")
 	if mode == "up" || mode == "mesh" {
 		fs.BoolVar(&opts.useTun, "tun", mode == "up", "")
 		fs.BoolVar(&opts.noTun, "no-tun", false, "")
@@ -353,6 +357,7 @@ func (o *clientOptions) toSDKConfig() *p2p.Config {
 	cfg.STUNSecondaries = o.stunList
 	cfg.LegacyMesh = o.legacyMesh
 	cfg.DeviceID = o.deviceID
+	cfg.Name = o.name
 	return cfg
 }
 

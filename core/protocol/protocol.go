@@ -68,6 +68,9 @@ const (
 type MemberInfo struct {
 	PeerID    string `json:"peer_id"`
 	VirtualIP string `json:"virtual_ip"`
+	// Name is the human-readable device name the client announced (hostname /
+	// phone model). Empty when the client predates the field.
+	Name string `json:"name,omitempty"`
 }
 
 // Candidate carries everything a peer needs to attempt hole punching
@@ -128,6 +131,10 @@ type Message struct {
 	// its virtual address, instead of leaving a phantom next to a connection whose
 	// FIN never arrived because the network disappeared. PeerID stays per-connection.
 	DeviceID string `json:"device_id,omitempty"`
+	// Name is the human-readable device name (hostname, phone model) announced in
+	// MsgHello and carried on to every member snapshot, so peers can show names
+	// instead of bare addresses. Optional; older clients simply omit it.
+	Name string `json:"name,omitempty"`
 	// STUNServers is pushed by the server in MsgWelcome so one deployment can
 	// configure the observation points once instead of every client repeating them
 	// -- the multi-STUN sampling an egress-pool announcement depends on.
