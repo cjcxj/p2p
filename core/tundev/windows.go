@@ -6,9 +6,22 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"syscall"
 
 	"golang.zx2c4.com/wireguard/tun"
 )
+
+// hiddenCmd runs a console helper without flashing a console window. The GUI
+// has no console of its own, so an un-hidden netsh briefly pops up a black box
+// on every tunnel start.
+func hiddenCmd(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+	return cmd
+}
 
 // configure assigns the address and brings the interface up on Windows using
 // netsh (requires Administrator).
@@ -17,7 +30,7 @@ func configure(dev tun.Device, ip net.IP, mask net.IPMask) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("netsh", "interface", "ipv4", "set", "address",
+	cmd := hiddenCmd("netsh", "interface", "ipv4", "set", "address",
 		"name="+name, "source=static", "addr="+ip.String(), "mask="+maskString(mask))
 	out, err := cmd.CombinedOutput()
 	if err != nil {

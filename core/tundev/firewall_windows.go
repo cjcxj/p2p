@@ -8,7 +8,6 @@ package tundev
 
 import (
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -55,7 +54,7 @@ func addRule(iface, subnet, proto string, inbound bool) error {
 	if proto != "ANY" {
 		args = append(args, "protocol="+proto)
 	}
-	out, err := exec.Command("netsh", args...).CombinedOutput()
+	out, err := hiddenCmd("netsh", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("netsh add rule %s: %v: %s", name, err, strings.TrimSpace(string(out)))
 	}
@@ -69,7 +68,7 @@ func RemoveInterfaceFirewallRules(iface string) error {
 	for _, proto := range []string{"ICMPv4", "TCP", "UDP", "ANY"} {
 		for _, dirName := range []string{"Inbound", "Outbound"} {
 			name := ruleName(iface, proto, dirName)
-			out, err := exec.Command("netsh", "advfirewall", "firewall", "delete", "rule",
+			out, err := hiddenCmd("netsh", "advfirewall", "firewall", "delete", "rule",
 				"name="+name).CombinedOutput()
 			if err != nil {
 				return fmt.Errorf("netsh delete rule %s: %v: %s", name, err, strings.TrimSpace(string(out)))
