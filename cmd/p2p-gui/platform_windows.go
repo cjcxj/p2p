@@ -233,6 +233,37 @@ func ProbePlatformStatus() PlatformStatus {
 	}
 }
 
+// relaunchElevatedWith starts another instance of this executable elevated,
+// passing args (one-shot service install/uninstall).
+func relaunchElevatedWith(args string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	verb, _ := windows.UTF16PtrFromString("runas")
+	file, _ := windows.UTF16PtrFromString(exe)
+	dir, _ := windows.UTF16PtrFromString(filepath.Dir(exe))
+	var argsPtr *uint16
+	if args != "" {
+		argsPtr, _ = windows.UTF16PtrFromString(args)
+	}
+	r, _, callErr := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(file)),
+		uintptr(unsafe.Pointer(argsPtr)),
+		uintptr(unsafe.Pointer(dir)),
+		1,
+	)
+	if r <= 32 {
+		if callErr != nil && !errors.Is(callErr, syscall.Errno(0)) {
+			return fmt.Errorf("UAC 提权请求被拒绝或失败：%w", callErr)
+		}
+		return fmt.Errorf("UAC 提权请求失败 (code=%d)", r)
+	}
+	return nil
+}
+
 func RelaunchAsAdmin() error {
 	exe, err := os.Executable()
 	if err != nil {

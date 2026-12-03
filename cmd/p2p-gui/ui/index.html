@@ -973,6 +973,15 @@
         </label>
       </div>
 
+      <div class="field-row">
+        <label class="field-label">系统服务（被控端：开机即运行，无需登录桌面；需要管理员）</label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm" id="btn-svc-install">安装为系统服务</button>
+          <button class="btn btn-secondary btn-sm" id="btn-svc-uninstall">卸载系统服务</button>
+          <span id="svc-status" style="color:var(--muted);font-size:13px;"></span>
+        </div>
+      </div>
+
       <div class="grid-2" id="tls-extra-row">
         <div class="field-row">
           <label class="field-label">TLS ServerName (SNI，可选)</label>
@@ -1606,8 +1615,16 @@
     if (state) {
       fillSettingsForm(state.config);
       renderProfiles();
+      refreshServiceStatus();
     }
     $("modal-settings").classList.add("open");
+  }
+
+  async function refreshServiceStatus() {
+    try {
+      const res = await api("/api/platform/service/status");
+      $("svc-status").textContent = res.installed ? "当前：已安装" : "当前：未安装";
+    } catch (_) {}
   }
   function closeSettings() {
     $("modal-settings").classList.remove("open");
@@ -1634,6 +1651,24 @@
     { enable: e.target.checked },
     e.target.checked ? "已开启开机自启动" : "已关闭开机自启动",
   );
+  $("btn-svc-install").onclick = async () => {
+    try {
+      const r = await api("/api/platform/service/install", "POST", {});
+      showToast(r.message || "已请求安装");
+    } catch (e) {
+      showToast(e.message || "安装请求失败");
+    }
+    setTimeout(refreshServiceStatus, 5000);
+  };
+  $("btn-svc-uninstall").onclick = async () => {
+    try {
+      const r = await api("/api/platform/service/uninstall", "POST", {});
+      showToast(r.message || "已请求卸载");
+    } catch (e) {
+      showToast(e.message || "卸载请求失败");
+    }
+    setTimeout(refreshServiceStatus, 5000);
+  };
   $("btn-open-settings").onclick = openSettings;
   $("btn-mobile-settings").onclick = openSettings;
   $("btn-close-settings").onclick = closeSettings;

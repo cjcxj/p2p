@@ -5,18 +5,68 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 )
 
 func main() {
 	var (
-		noBrowser = flag.Bool("no-browser", false, "do not auto-open GUI window on startup")
-		listen    = flag.String("listen", "127.0.0.1:0", "local UI listen address")
-		autoConn  = flag.Bool("connect", false, "automatically connect on startup when config is valid")
+		noBrowser       = flag.Bool("no-browser", false, "do not auto-open GUI window on startup")
+		listen          = flag.String("listen", "127.0.0.1:0", "local UI listen address")
+		autoConn        = flag.Bool("connect", false, "automatically connect on startup when config is valid")
+		configPath      = flag.String("config", "", "config file path (default: per-user config)")
+		serviceMode     = flag.Bool("service", false, "run as a Windows service (invoked by the service manager)")
+		installSvcFlag  = flag.Bool("install-service", false, "install and start the Windows service (requires admin)")
+		uninstallSvc    = flag.Bool("uninstall-service", false, "stop and remove the Windows service (requires admin)")
 	)
 	flag.Parse()
 
-	cfgPath, _ := DefaultConfigPath()
+	cfgPath := *configPath
+	if cfgPath == "" {
+		cfgPath, _ = DefaultConfigPath()
+	}
+
+	if *installSvcFlag {
+		// The service runs with its own copy of the config: keep it next to the
+		// executable so it does not depend on any user profile.
+		if *configPath == "" {
+			exe, err := os.Executable()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "p2p-gui: %v\n", err)
+				os.Exit(1)
+			}
+			cfgPath = filepath.Join(filepath.Dir(exe), "service-config.json")
+			if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+				if userCfg, err := DefaultConfigPath(); err == nil {
+					if data, err := os.ReadFile(userCfg); err == nil {
+						_ = os.WriteFile(cfgPath, data, 0o644)
+					}
+				}
+			}
+		}
+		if err := installService(cfgPath); err != nil {
+			fmt.Fprintf(os.Stderr, "p2p-gui: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("p2p-gui service installed and started")
+		return
+	}
+	if *uninstallSvc {
+		if err := uninstallService(); err != nil {
+			fmt.Fprintf(os.Stderr, "p2p-gui: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("p2p-gui service removed")
+		return
+	}
+	if *serviceMode || isWindowsService() {
+		if err := runAsService(cfgPath); err != nil {
+			fmt.Fprintf(os.Stderr, "p2p-gui service: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	ctrl := NewController(cfgPath)
 	srv, err := NewLocalServer(ctrl, *listen, "")
 	if err != nil {

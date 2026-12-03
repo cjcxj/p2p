@@ -86,6 +86,9 @@ type Controller struct {
 	subs        map[chan string]struct{}
 	subsMu      sync.Mutex
 	quitCh      chan struct{}
+	// logFile mirrors log entries to disk when running as a service (where
+	// there is no console and nobody can open the UI).
+	logFile *os.File
 	quitOnce    sync.Once
 	onTrayTip   func(string)
 }
@@ -186,6 +189,9 @@ func (c *Controller) appendLogLocked(kind, text string) {
 		Kind: kind,
 		Text: text,
 	}
+	if c.logFile != nil {
+		fmt.Fprintf(c.logFile, "%s %s [%s] %s\n", time.Now().Format("2006-01-02"), entry.TS, kind, text)
+	}
 	c.state.Logs = append(c.state.Logs, entry)
 	if len(c.state.Logs) > 400 {
 		c.state.Logs = append([]LogEntry(nil), c.state.Logs[len(c.state.Logs)-400:]...)
@@ -197,6 +203,18 @@ func (c *Controller) addLog(kind, text string) {
 	c.appendLogLocked(kind, text)
 	c.mu.Unlock()
 	c.notify()
+}
+
+// SetLogFile mirrors every log line to path (used by the service mode).
+func (c *Controller) SetLogFile(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.logFile = f
+	c.mu.Unlock()
+	return nil
 }
 
 // SetAutoStart registers or removes the login auto-start entry (HKCU Run).

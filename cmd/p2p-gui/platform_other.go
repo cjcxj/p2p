@@ -33,6 +33,10 @@ func RelaunchAsAdmin() error {
 	return errors.New("当前平台不支持 Windows UAC 自动提权，请使用 sudo 运行")
 }
 
+func relaunchElevatedWith(args string) error {
+	return errors.New("当前平台不支持 Windows UAC 自动提权")
+}
+
 func EnsureWintunDLL() (string, error) {
 	return "", errors.New("仅 Windows 需要 wintun.dll")
 }

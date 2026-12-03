@@ -63,6 +63,9 @@ func NewLocalServer(ctrl *Controller, listenAddr, token string) (*LocalServer, e
 	mux.HandleFunc("/api/platform/elevate", s.withAuthPost(s.handleElevate))
 	mux.HandleFunc("/api/platform/download-wintun", s.withAuthPost(s.handleDownloadWintun))
 	mux.HandleFunc("/api/platform/autostart", s.withAuthPost(s.handleAutoStart))
+	mux.HandleFunc("/api/platform/service/status", s.withAuth(s.handleServiceStatus))
+	mux.HandleFunc("/api/platform/service/install", s.withAuthPost(s.handleServiceInstall))
+	mux.HandleFunc("/api/platform/service/uninstall", s.withAuthPost(s.handleServiceUninstall))
 	mux.HandleFunc("/api/logs/clear", s.withAuthPost(s.handleClearLogs))
 	mux.HandleFunc("/api/quit", s.withAuthPost(s.handleQuit))
 
@@ -391,6 +394,29 @@ func (s *LocalServer) handleElevate(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(250 * time.Millisecond)
 		s.ctrl.Shutdown()
 	}()
+}
+
+func (s *LocalServer) handleServiceStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": serviceInstalled()})
+}
+
+// handleServiceInstall elevates a one-shot instance with -install-service; the
+// elevated process copies the current user config next to the executable and
+// registers the SCM entry.
+func (s *LocalServer) handleServiceInstall(w http.ResponseWriter, r *http.Request) {
+	if err := relaunchElevatedWith("-install-service"); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已请求安装系统服务，请在 UAC 提示中确认"})
+}
+
+func (s *LocalServer) handleServiceUninstall(w http.ResponseWriter, r *http.Request) {
+	if err := relaunchElevatedWith("-uninstall-service"); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已请求卸载系统服务，请在 UAC 提示中确认"})
 }
 
 func (s *LocalServer) handleAutoStart(w http.ResponseWriter, r *http.Request) {
