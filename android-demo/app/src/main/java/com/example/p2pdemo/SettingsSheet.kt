@@ -226,6 +226,12 @@ fun SettingsSheet(
                     onChange = { draft = draft.copy(room = it.trim()) },
                 )
                 SettingField(
+                    label = "设备名称（其他成员看到的名字）",
+                    value = draft.deviceName,
+                    placeholder = "留空则使用手机型号",
+                    onChange = { draft = draft.copy(deviceName = it) },
+                )
+                SettingField(
                     label = "房间密钥（可选）",
                     value = draft.token,
                     onChange = { draft = draft.copy(token = it.trim()) },

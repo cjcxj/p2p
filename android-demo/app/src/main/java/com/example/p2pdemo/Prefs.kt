@@ -25,6 +25,7 @@ object Prefs {
     private const val KEY_PLAINTEXT = "plaintext"
     private const val KEY_TARGET = "target_ip"
     private const val KEY_DEVICE_ID = "device_id"
+    private const val KEY_DEVICE_NAME = "device_name"
     private const val KEY_PROFILES = "profiles_json"
 
     /**
@@ -38,6 +39,17 @@ object Prefs {
         val fresh = UUID.randomUUID().toString()
         p.edit().putString(KEY_DEVICE_ID, fresh).apply()
         return fresh
+    }
+
+    /**
+     * 房间成员看到的名称：用户填过就用用户的，否则用手机型号。空/纯空白一律
+     * 视为「没填」，避免房间里出现一个没有名字的成员。
+     */
+    fun deviceName(context: Context): String {
+        val custom = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DEVICE_NAME, "").orEmpty().trim()
+        if (custom.isNotEmpty()) return custom
+        return android.os.Build.MODEL?.trim().orEmpty().ifEmpty { "Android" }
     }
 
     fun load(context: Context): ConnConfig {
@@ -56,6 +68,7 @@ object Prefs {
             autoReconnectOnNetworkChange = p.getBoolean(KEY_AUTO_RECONNECT, true),
             debug = p.getBoolean(KEY_DEBUG, true),
             plaintext = p.getBoolean(KEY_PLAINTEXT, false),
+            deviceName = p.getString(KEY_DEVICE_NAME, "").orEmpty().trim(),
         )
     }
 
@@ -74,6 +87,7 @@ object Prefs {
             .putBoolean(KEY_AUTO_RECONNECT, cfg.autoReconnectOnNetworkChange)
             .putBoolean(KEY_DEBUG, cfg.debug)
             .putBoolean(KEY_PLAINTEXT, cfg.plaintext)
+            .putString(KEY_DEVICE_NAME, cfg.deviceName.trim())
             .apply()
     }
 

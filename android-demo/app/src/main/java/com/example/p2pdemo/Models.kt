@@ -21,6 +21,8 @@ data class ConnConfig(
     val autoReconnectOnNetworkChange: Boolean = true,
     val debug: Boolean = true,
     val plaintext: Boolean = false,
+    /** 房间里其他成员看到的名称；留空则使用手机型号。 */
+    val deviceName: String = "",
 ) {
     val isValid: Boolean
         get() = serverAddr.isNotBlank() && room.isNotBlank()
