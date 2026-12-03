@@ -9,7 +9,7 @@
 # who is in the room.
 #
 # Usage:
-#   scripts/room-consistency.sh                  # attached phones + cloud server
+#   P2P_SERVER=host:8080 P2P_LOG_HOST=root@host scripts/room-consistency.sh   # phones + deployed server
 #   scripts/room-consistency.sh --local 1        # add a node running on this host
 #   scripts/room-consistency.sh --rounds 3
 #   scripts/room-consistency.sh --skip-rebuild
@@ -28,9 +28,9 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 # (/d/SRC/...), so every artifact path below is relative and the script works
 # from the repository root.
 cd "$REPO" || { echo "无法进入仓库目录 $REPO" >&2; exit 2; }
-SERVER="${P2P_SERVER:-175.178.155.56:8080}"
-LOG_HOST="${P2P_LOG_HOST:-root@175.178.155.56}"
-LOG_SSH_PORT="${P2P_LOG_SSH_PORT:-53202}"
+SERVER="${P2P_SERVER:-}"
+LOG_HOST="${P2P_LOG_HOST:-}"
+LOG_SSH_PORT="${P2P_LOG_SSH_PORT:-22}"
 LOG_FILE="${P2P_LOG_FILE:-/opt/p2p/server.log}"
 STUN_LIST="${P2P_STUN_LIST:-111.206.174.2:3478,111.206.174.3:3478,74.125.250.129:19302}"
 ROUNDS=1
@@ -61,6 +61,10 @@ if [ "$SELF" -eq 1 ]; then
   LOCALS=2
   for ((i = 1; i <= LOCALS; i++)); do NODES+=("local$i"); done
 else
+  # Real endpoints are supplied by the caller -- this repository is public, so
+  # the script carries no server address.
+  : "${SERVER:?请用 --server 或环境变量 P2P_SERVER 指定信令服务器（如 1.2.3.4:8080）}"
+  : "${LOG_HOST:?请用环境变量 P2P_LOG_HOST 指定可读服务器日志的主机（如 root@1.2.3.4）}"
   for d in "${DECLARED[@]}"; do NODES+=("$d"); done
   if [ "${#NODES[@]}" -eq 0 ]; then
     while read -r s; do
