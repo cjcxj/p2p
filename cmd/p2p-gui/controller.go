@@ -199,6 +199,23 @@ func (c *Controller) addLog(kind, text string) {
 	c.notify()
 }
 
+// SetAutoStart registers or removes the login auto-start entry (HKCU Run).
+func (c *Controller) SetAutoStart(enable bool) error {
+	if err := setAutoStart(enable); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.state.Platform.AutoStart = enable
+	if enable {
+		c.appendLogLocked("info", "已开启开机自启动（登录后静默进托盘并自动接入上次房间）")
+	} else {
+		c.appendLogLocked("info", "已关闭开机自启动")
+	}
+	c.mu.Unlock()
+	c.notify()
+	return nil
+}
+
 func (c *Controller) saveLocked() {
 	_ = SavePersistedState(c.cfgPath, PersistedState{
 		Config:   c.state.Config,

@@ -14,6 +14,8 @@ type PlatformStatus struct {
 	WintunPath   string `json:"wintunPath"`
 	SupportsTray bool   `json:"supportsTray"`
 	AppMode      string `json:"appMode"`
+	// AutoStart reports whether this client is registered to start at login.
+	AutoStart bool `json:"autoStart"`
 }
 
 type TrayCallbacks struct {

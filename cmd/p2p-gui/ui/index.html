@@ -966,6 +966,13 @@
         </label>
       </div>
 
+      <div class="field-row">
+        <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid var(--border);border-radius:12px;">
+          <span>开机自动启动（登录后静默进托盘并自动接入上次房间，点击即生效）</span>
+          <input type="checkbox" id="set-autostart" />
+        </label>
+      </div>
+
       <div class="grid-2" id="tls-extra-row">
         <div class="field-row">
           <label class="field-label">TLS ServerName (SNI，可选)</label>
@@ -1515,6 +1522,7 @@
     $("set-secret").value = cfg.authSecret || "";
     $("set-stun").value = cfg.stunList || "";
     $("set-autotun").checked = Boolean(cfg.autoTunnel);
+    $("set-autostart").checked = Boolean(state && state.platform && state.platform.autoStart);
     $("set-tls").checked = Boolean(cfg.tls);
     $("set-tls-name").value = cfg.tlsServerName || "";
     $("set-tls-insecure").checked = Boolean(cfg.tlsInsecureSkipVerify);
@@ -1621,6 +1629,11 @@
     if (state && state.localIp) copyClip(state.localIp, "虚拟 IP " + state.localIp);
   };
   $("chk-tunnel").onchange = (e) => runAction("/api/tunnel", { enable: e.target.checked });
+  $("set-autostart").onchange = (e) => runAction(
+    "/api/platform/autostart",
+    { enable: e.target.checked },
+    e.target.checked ? "已开启开机自启动" : "已关闭开机自启动",
+  );
   $("btn-open-settings").onclick = openSettings;
   $("btn-mobile-settings").onclick = openSettings;
   $("btn-close-settings").onclick = closeSettings;

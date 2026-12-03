@@ -62,6 +62,7 @@ func NewLocalServer(ctrl *Controller, listenAddr, token string) (*LocalServer, e
 	mux.HandleFunc("/api/tools/nat-check", s.withAuthPost(s.handleNATCheck))
 	mux.HandleFunc("/api/platform/elevate", s.withAuthPost(s.handleElevate))
 	mux.HandleFunc("/api/platform/download-wintun", s.withAuthPost(s.handleDownloadWintun))
+	mux.HandleFunc("/api/platform/autostart", s.withAuthPost(s.handleAutoStart))
 	mux.HandleFunc("/api/logs/clear", s.withAuthPost(s.handleClearLogs))
 	mux.HandleFunc("/api/quit", s.withAuthPost(s.handleQuit))
 
@@ -390,6 +391,21 @@ func (s *LocalServer) handleElevate(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(250 * time.Millisecond)
 		s.ctrl.Shutdown()
 	}()
+}
+
+func (s *LocalServer) handleAutoStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enable bool `json:"enable"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.ctrl.SetAutoStart(req.Enable); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "autoStart": req.Enable})
 }
 
 func (s *LocalServer) handleDownloadWintun(w http.ResponseWriter, r *http.Request) {

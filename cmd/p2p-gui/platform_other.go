@@ -23,6 +23,12 @@ func ProbePlatformStatus() PlatformStatus {
 
 func HideCommandWindow(cmd *exec.Cmd) {}
 
+func autoStartEnabled() bool { return false }
+
+func setAutoStart(enable bool) error {
+	return errors.New("当前平台不支持开机自启动")
+}
+
 func RelaunchAsAdmin() error {
 	return errors.New("当前平台不支持 Windows UAC 自动提权，请使用 sudo 运行")
 }

@@ -176,6 +176,44 @@ func findWintunPath() string {
 	return ""
 }
 
+const (
+	autoStartRunKey = `Software\Microsoft\Windows\CurrentVersion\Run`
+	autoStartValue  = "p2p-gui"
+)
+
+// autoStartEnabled reports whether the HKCU Run entry exists.
+func autoStartEnabled() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, autoStartRunKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue(autoStartValue)
+	return err == nil && strings.TrimSpace(v) != ""
+}
+
+// setAutoStart registers or removes the login entry. The registered command
+// runs the client in tray mode (no window) and reconnects to the last room
+// when the saved config is valid.
+func setAutoStart(enable bool) error {
+	k, err := registry.OpenKey(registry.CURRENT_USER, autoStartRunKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if !enable {
+		if err := k.DeleteValue(autoStartValue); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return k.SetStringValue(autoStartValue, fmt.Sprintf("\"%s\" -no-browser -connect", exe))
+}
+
 func ProbePlatformStatus() PlatformStatus {
 	wtPath := findWintunPath()
 	appMode := "browser"
@@ -191,6 +229,7 @@ func ProbePlatformStatus() PlatformStatus {
 		WintunPath:   wtPath,
 		SupportsTray: true,
 		AppMode:      appMode,
+		AutoStart:    autoStartEnabled(),
 	}
 }
 
