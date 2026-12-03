@@ -299,7 +299,19 @@ type TCPEchoServer struct {
 
 func StartTCPEchoServer(port int) *TCPEchoServer {
 	s := &TCPEchoServer{port: port}
-	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
+	// An elevated restart starts the new process before the old one has fully
+	// exited, so the port can still be held for a moment. Retry briefly instead
+	// of reporting "not listening" for the rest of the session.
+	var ln net.Listener
+	var err error
+	deadline := time.Now().Add(time.Second)
+	for {
+		ln, err = net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
+		if err == nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 	if err != nil {
 		s.lastErr = err.Error()
 		return s

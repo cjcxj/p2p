@@ -1731,6 +1731,21 @@
     }
     const sseUrl = "/api/events" + (urlToken ? "?token=" + encodeURIComponent(urlToken) : "");
     const es = new EventSource(sseUrl);
+    let sseFails = 0;
+    es.onopen = () => {
+      sseFails = 0;
+    };
+    // The window belongs to one p2p-gui process. When that process is gone
+    // (quit, or an elevated restart that opens its own window) a frozen
+    // console showing stale state only misleads -- close the window after a
+    // few consecutive failed reconnects.
+    es.onerror = () => {
+      sseFails += 1;
+      if (sseFails >= 3) {
+        es.close();
+        window.close();
+      }
+    };
     es.addEventListener("state", (ev) => {
       try {
         state = JSON.parse(ev.data);
