@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"p2p/core/tundev"
@@ -86,6 +87,11 @@ type Controller struct {
 	subs        map[chan string]struct{}
 	subsMu      sync.Mutex
 	quitCh      chan struct{}
+	// autoReconnect is armed by Connect and disarmed by Disconnect: an
+	// unattended client (the Windows service, or a login-started GUI) must
+	// come back by itself after a drop, while an explicit leave stays left.
+	autoReconnect    atomic.Bool
+	reconnectPending atomic.Bool
 	// logFile mirrors log entries to disk when running as a service (where
 	// there is no console and nobody can open the UI).
 	logFile *os.File
@@ -377,6 +383,7 @@ func toSDKConfig(cfg ConnConfig) *p2p.Config {
 }
 
 func (c *Controller) Connect() error {
+	c.autoReconnect.Store(true)
 	c.mu.Lock()
 	cfg := NormalizeConnConfig(c.state.Config)
 	if err := ValidateConnConfig(cfg); err != nil {
@@ -464,6 +471,7 @@ func (c *Controller) Connect() error {
 }
 
 func (c *Controller) Disconnect() {
+	c.autoReconnect.Store(false)
 	c.mu.Lock()
 	sess := c.sess
 	fw := c.fwTunName
@@ -832,6 +840,37 @@ func (c *Controller) RunNATCheckAsync() {
 	}()
 }
 
+// scheduleAutoReconnect retries the session five seconds after a drop. It is
+// armed by Connect and disarmed by Disconnect, so an unattended service (or a
+// login-started GUI) comes back by itself while an explicit leave stays left.
+func (c *Controller) scheduleAutoReconnect() {
+	if !c.autoReconnect.Load() {
+		return
+	}
+	if !c.reconnectPending.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer c.reconnectPending.Store(false)
+		time.Sleep(5 * time.Second)
+		if !c.autoReconnect.Load() {
+			return
+		}
+		st := c.Snapshot()
+		if !st.Config.IsValid() {
+			return
+		}
+		switch st.Phase {
+		case "failed", "closed", "idle":
+			c.mu.Lock()
+			c.appendLogLocked("info", "断线自动重连…")
+			c.mu.Unlock()
+			c.notify()
+			_ = c.Connect()
+		}
+	}()
+}
+
 func (c *Controller) Shutdown() {
 	c.Disconnect()
 	c.echoSrv.Close()
@@ -903,6 +942,9 @@ func (l *sessionListener) OnEvent(event int, peerID string, data []byte) {
 
 	c.notify()
 	// Never call back into sess synchronously from OnEvent!
+	if event == p2p.EventStateChanged && (msg == p2p.StateFailed || msg == p2p.StateClosed) {
+		c.scheduleAutoReconnect()
+	}
 	if sess != nil {
 		go func() {
 			c.syncSession(sess, l.gen)

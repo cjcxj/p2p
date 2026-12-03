@@ -96,6 +96,9 @@ func installService(cfgPath string) error {
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("服务已创建但启动失败：%w", err)
 	}
+	// The service now owns auto-start; leave no Run entry behind or the next
+	// login starts a second client fighting the service for the same device id.
+	_ = setAutoStart(false)
 	return nil
 }
 
