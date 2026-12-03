@@ -8,6 +8,7 @@
 android/*.aar
 android/*.jar
 **/*.aar
+**/*-sources.jar
 
 # Scratch output from local test runs
 *.tmp
