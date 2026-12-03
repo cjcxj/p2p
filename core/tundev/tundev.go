@@ -45,6 +45,19 @@ func Create(ip net.IP, mask net.IPMask, mtu int) (*Device, error) {
 	return d, nil
 }
 
+// Preheat pays the platform's first-device cost with a throwaway interface:
+// on Windows the first CreateTUN after boot loads the wintun driver, which
+// takes many seconds. Running it at service start keeps that cost out of the
+// tunnel the user is waiting for. Best-effort; callers ignore the error.
+func Preheat() error {
+	ip := net.IPv4(10, 255, 255, 254).To4()
+	d, err := Create(ip, net.CIDRMask(24, 32), 1280)
+	if err != nil {
+		return err
+	}
+	return d.Close()
+}
+
 // Name returns the OS interface name.
 func (d *Device) Name() string { return d.name }
 

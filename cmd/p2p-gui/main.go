@@ -68,6 +68,9 @@ func main() {
 	}
 
 	ctrl := NewController(cfgPath)
+	// Warm the TUN creation path in the background; a non-elevated GUI just
+	// fails silently here.
+	go ctrl.PreheatTUN()
 	srv, err := NewLocalServer(ctrl, *listen, "")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "p2p-gui: listen %s: %v\n", *listen, err)

@@ -22,6 +22,9 @@ type meshService struct {
 
 func (m *meshService) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
 	changes <- svc.Status{State: svc.StartPending}
+	// Warm the TUN path in the background while the session connects: the
+	// first CreateTUN after boot loads the wintun driver (several seconds).
+	go m.ctrl.PreheatTUN()
 	if m.ctrl.Snapshot().Config.IsValid() {
 		go func() { _ = m.ctrl.Connect() }()
 	}

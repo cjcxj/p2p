@@ -212,6 +212,12 @@ func (c *Controller) addLog(kind, text string) {
 	c.notify()
 }
 
+// PreheatTUN pays the first-tunnel creation cost in the background (on
+// Windows, loading the wintun driver after boot). Best-effort.
+func (c *Controller) PreheatTUN() {
+	_ = tundev.Preheat()
+}
+
 // SetLogFile mirrors every log line to path (used by the service mode).
 func (c *Controller) SetLogFile(path string) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
@@ -563,6 +569,7 @@ func (c *Controller) openTunnelAsync(sess *p2p.Session, gen uint64) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
+	tunStart := time.Now()
 	if err := sess.OpenTUN(1280); err != nil {
 		c.mu.Lock()
 		if c.sessionGen == gen {
@@ -576,6 +583,9 @@ func (c *Controller) openTunnelAsync(sess *p2p.Session, gen uint64) {
 	}
 
 	tunName := sess.TUNName()
+	if d := time.Since(tunStart); d > 300*time.Millisecond {
+		c.addLog("info", fmt.Sprintf("虚拟网卡创建耗时 %d ms", d.Milliseconds()))
+	}
 	subnet := sess.Subnet()
 	if subnet == "" {
 		if lip := sess.LocalIP(); lip != "" {
