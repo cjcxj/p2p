@@ -15,6 +15,10 @@ type ConnConfig struct {
 	ServerAddr            string `json:"serverAddr"`
 	Room                  string `json:"room"`
 	Token                 string `json:"token"`
+	// DeviceID is the persisted machine identity sent with MsgHello. The server
+	// uses it to hand a reconnecting device its previous slot (and virtual IP)
+	// instead of keeping the half-open connection as a phantom member.
+	DeviceID              string `json:"deviceId"`
 	AuthUser              string `json:"authUser"`
 	AuthSecret            string `json:"authSecret"`
 	STUNList              string `json:"stunList"`

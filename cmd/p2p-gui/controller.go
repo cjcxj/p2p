@@ -113,6 +113,10 @@ func NewController(cfgPath string) *Controller {
 		},
 	}
 	c.appendLogLocked("info", "P2P 组网桌面控制台已就绪")
+	if c.state.Config.DeviceID == "" {
+		c.state.Config.DeviceID = randomHex(16)
+		c.saveLocked()
+	}
 	if echoOK {
 		c.appendLogLocked("info", fmt.Sprintf("本地 TCP 回声验证服务已监听 :%d", echoPort))
 	}
@@ -229,6 +233,11 @@ func (c *Controller) SaveConfig(cfg ConnConfig) error {
 		return err
 	}
 	c.mu.Lock()
+	if cfg.DeviceID == "" {
+		// The UI submits the form fields it knows about; never let a save wipe
+		// the persisted machine identity.
+		cfg.DeviceID = c.state.Config.DeviceID
+	}
 	c.state.Config = cfg
 	c.saveLocked()
 	c.appendLogLocked("info", fmt.Sprintf("已保存配置：%s / #%s", cfg.ServerAddr, cfg.Room))
@@ -298,6 +307,7 @@ func toSDKConfig(cfg ConnConfig) *p2p.Config {
 	sc.ServerAddr = cfg.ServerAddr
 	sc.STUNAddr = cfg.ServerAddr
 	sc.Token = cfg.Token
+	sc.DeviceID = cfg.DeviceID
 	sc.AuthUser = cfg.AuthUser
 	sc.AuthSecret = cfg.AuthSecret
 	sc.STUNSecondaries = cfg.STUNList
