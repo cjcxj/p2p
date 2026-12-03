@@ -1612,8 +1612,24 @@
   $("btn-close-settings").onclick = closeSettings;
   $("btn-cancel-settings").onclick = closeSettings;
   $("btn-refresh").onclick = () => runAction("/api/refresh", {}, "状态已刷新");
-  $("btn-quit").onclick = () => runAction("/api/quit", {}, "正在安全断开并退出…");
-  $("btn-elevate").onclick = () => runAction("/api/platform/elevate", {}, "正在启动管理员实例…");
+  $("btn-quit").onclick = async () => {
+    // The process is about to exit; this window must go with it instead of
+    // freezing on stale state.
+    try {
+      await api("/api/quit", "POST", {});
+    } catch (_) {}
+    window.close();
+  };
+  $("btn-elevate").onclick = async () => {
+    // The elevated instance opens its own window; close this one right away
+    // so the user is not left with two consoles.
+    try {
+      await api("/api/platform/elevate", "POST", {});
+      window.close();
+    } catch (e) {
+      showToast(e.message || "提权失败");
+    }
+  };
   $("btn-get-wintun").onclick = async () => {
     $("btn-get-wintun").disabled = true;
     $("btn-get-wintun").textContent = "正在下载…";
