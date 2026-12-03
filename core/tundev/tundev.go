@@ -8,20 +8,61 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 
 	"golang.zx2c4.com/wireguard/tun"
 )
 
 // Device is a TUN virtual network interface.
 type Device struct {
-	dev   tun.Device
-	name  string
-	ip    net.IP
-	mtu   int
+	dev  tun.Device
+	name string
+	ip   net.IP
+	mtu  int
+}
+
+var (
+	preheatMu    sync.Mutex
+	preheatStart bool
+	preheatDone  chan struct{}
+)
+
+// Preheat pays the platform's first-device cost with a throwaway interface:
+// on Windows the first CreateTUN after boot loads the wintun driver, which
+// takes many seconds. Call it at process start; the first real Create then
+// reuses the loaded driver.
+func Preheat() {
+	EnsurePreheated()
+}
+
+// EnsurePreheated blocks until the one-time driver warm-up is finished (or
+// failed -- failures just mean Create pays the cost itself). Every Create
+// waits here, so concurrent first-tunnel attempts share one driver load
+// instead of racing each other into the same multi-second stall.
+func EnsurePreheated() {
+	preheatMu.Lock()
+	if !preheatStart {
+		preheatStart = true
+		preheatDone = make(chan struct{})
+		go func() {
+			defer close(preheatDone)
+			if d, err := createRaw(net.IPv4(10, 255, 255, 254).To4(), net.CIDRMask(24, 32), 1280); err == nil {
+				_ = d.Close()
+			}
+		}()
+	}
+	done := preheatDone
+	preheatMu.Unlock()
+	<-done
 }
 
 // Create allocates a TUN device, assigns ip/mask and brings it up.
 func Create(ip net.IP, mask net.IPMask, mtu int) (*Device, error) {
+	EnsurePreheated()
+	return createRaw(ip, mask, mtu)
+}
+
+func createRaw(ip net.IP, mask net.IPMask, mtu int) (*Device, error) {
 	if mtu <= 0 {
 		mtu = 1500
 	}
@@ -43,19 +84,6 @@ func Create(ip net.IP, mask net.IPMask, mtu int) (*Device, error) {
 		return nil, fmt.Errorf("tundev: configure: %w", err)
 	}
 	return d, nil
-}
-
-// Preheat pays the platform's first-device cost with a throwaway interface:
-// on Windows the first CreateTUN after boot loads the wintun driver, which
-// takes many seconds. Running it at service start keeps that cost out of the
-// tunnel the user is waiting for. Best-effort; callers ignore the error.
-func Preheat() error {
-	ip := net.IPv4(10, 255, 255, 254).To4()
-	d, err := Create(ip, net.CIDRMask(24, 32), 1280)
-	if err != nil {
-		return err
-	}
-	return d.Close()
 }
 
 // Name returns the OS interface name.

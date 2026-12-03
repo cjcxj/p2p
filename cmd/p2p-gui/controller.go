@@ -213,9 +213,10 @@ func (c *Controller) addLog(kind, text string) {
 }
 
 // PreheatTUN pays the first-tunnel creation cost in the background (on
-// Windows, loading the wintun driver after boot). Best-effort.
+// Windows, loading the wintun driver after boot). The first real OpenTUN
+// waits for it, so the cost is paid once instead of racing.
 func (c *Controller) PreheatTUN() {
-	_ = tundev.Preheat()
+	tundev.Preheat()
 }
 
 // SetLogFile mirrors every log line to path (used by the service mode).
