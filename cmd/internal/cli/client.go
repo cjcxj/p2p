@@ -90,6 +90,7 @@ NAT traversal & STUN tuning:
   --device-id <id>          stable device identity: a reconnect replaces this
                             device's own member instead of adding a second one
   --name <label>            human-readable name shown to other room members
+  --vip <a.b.c.d>           preferred virtual address (honoured when free)
   --peer-port-offset <n>    block spray offset from peer public port (default 20)
   --no-predict              disable symmetric-NAT port prediction
   --no-lan                  disable same-LAN shortcut
@@ -187,6 +188,7 @@ type clientOptions struct {
 	tlsInsecure    bool
 	deviceID       string
 	name           string
+	vip            string
 }
 
 func parseClientOptions(mode string, args []string) (*clientOptions, string, error) {
@@ -223,6 +225,8 @@ func parseClientOptions(mode string, args []string) (*clientOptions, string, err
 	fs.StringVar(&opts.deviceID, "device-id", "", "")
 	// Human-readable label shown to other room members.
 	fs.StringVar(&opts.name, "name", "", "")
+	// Fixed virtual address inside the room subnet (honoured when free).
+	fs.StringVar(&opts.vip, "vip", "", "")
 	if mode == "up" || mode == "mesh" {
 		fs.BoolVar(&opts.useTun, "tun", mode == "up", "")
 		fs.BoolVar(&opts.noTun, "no-tun", false, "")
@@ -358,6 +362,7 @@ func (o *clientOptions) toSDKConfig() *p2p.Config {
 	cfg.LegacyMesh = o.legacyMesh
 	cfg.DeviceID = o.deviceID
 	cfg.Name = o.name
+	cfg.PreferredIP = o.vip
 	return cfg
 }
 

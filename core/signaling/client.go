@@ -37,39 +37,58 @@ type Client struct {
 	OnClose func(err error)
 }
 
+// Hello carries the optional device attributes announced in MsgHello.
+type Hello struct {
+	DeviceID    string
+	Name        string
+	PreferredIP string
+}
+
 // Dial connects to a signaling server and performs the handshake. deviceID names
 // this device and is stable across processes and network changes: it is what lets
 // the server keep one device to one member instead of accumulating a phantom per
 // reconnect. deviceName is the human-readable label peers will see; both may be
 // empty.
 func Dial(addr, room, token string, a *Auth, deviceID, deviceName string) (*Client, error) {
+	return DialHello(addr, room, token, a, Hello{DeviceID: deviceID, Name: deviceName})
+}
+
+// DialHello is Dial with the full hello payload (device identity, display name,
+// preferred virtual address).
+func DialHello(addr, room, token string, a *Auth, h Hello) (*Client, error) {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return handshake(conn, room, token, a, deviceID, deviceName)
+	return handshake(conn, room, token, a, h)
 }
 
 // DialTLS connects to a signaling server over TLS and performs the same
 // handshake. The caller supplies the client TLS configuration (ServerName,
 // root CAs, InsecureSkipVerify, etc.).
 func DialTLS(addr, room, token string, a *Auth, cfg *tls.Config, deviceID, deviceName string) (*Client, error) {
+	return DialTLSHello(addr, room, token, a, cfg, Hello{DeviceID: deviceID, Name: deviceName})
+}
+
+// DialTLSHello is DialTLS with the full hello payload.
+func DialTLSHello(addr, room, token string, a *Auth, cfg *tls.Config, h Hello) (*Client, error) {
 	conn, err := tls.Dial("tcp", addr, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return handshake(conn, room, token, a, deviceID, deviceName)
+	return handshake(conn, room, token, a, h)
 }
 
-func handshake(conn net.Conn, room, token string, a *Auth, deviceID, deviceName string) (*Client, error) {
+func handshake(conn net.Conn, room, token string, a *Auth, h Hello) (*Client, error) {
 	c := &Client{conn: conn}
 
 	hello := protocol.Message{
-		Type:     protocol.MsgHello,
-		Room:     room,
-		Token:    token,
-		DeviceID: deviceID,
-		Name:     deviceName,
+		Type:        protocol.MsgHello,
+		Room:        room,
+		Token:       token,
+		DeviceID:    h.DeviceID,
+		Name:        h.Name,
+		PreferredIP: h.PreferredIP,
 	}
 	clientNonce := ""
 	didAuth := false

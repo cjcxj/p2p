@@ -1,6 +1,7 @@
 package signaling
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -21,7 +22,11 @@ type member struct {
 	// name is the human-readable label announced in MsgHello (hostname, phone
 	// model). Display-only; the server never interprets it.
 	name string
-	mu   sync.Mutex // serialises writes to conn
+	// preferredIP is the virtual address the client asked for. Honoured only
+	// when it is a free host address inside the room subnet; otherwise the room
+	// falls back to automatic allocation.
+	preferredIP string
+	mu          sync.Mutex // serialises writes to conn
 	// replaced marks a connection that lost its slot to a newer connection of the
 	// same device. Its handler must then skip the leave path: the virtual address
 	// now belongs to the newcomer, and freeing it would evict a live member.
@@ -84,7 +89,7 @@ func (h *Hub) join(roomID, token string, m *member, network *net.IPNet) (vip str
 		return "", created, fmt.Errorf("signaling: room %q is full", roomID)
 	}
 	if r.network != nil {
-		vip, err = r.assignIP()
+		vip, err = r.assignIP(m.preferredIP)
 		if err != nil {
 			return "", created, err
 		}
@@ -169,7 +174,35 @@ func vipLess(a, b string) bool {
 }
 
 // assignIP returns the next free host address in the subnet.
-func (r *Room) assignIP() (string, error) {
+// usableIP reports whether ip is an assignable host address inside the room
+// subnet (IPv4, not the network address, not the broadcast address).
+func usableIP(network *net.IPNet, ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil || network == nil || !network.Contains(ip4) {
+		return false
+	}
+	ones, bits := network.Mask.Size()
+	if bits != 32 || ones >= 32 {
+		return false
+	}
+	addr := binary.BigEndian.Uint32(ip4)
+	mask := binary.BigEndian.Uint32(network.Mask)
+	hostMask := ^mask
+	return addr&hostMask != 0 && addr&hostMask != hostMask
+}
+
+// assignIP hands out a virtual address: the preferred one when it is valid and
+// free, otherwise the lowest free host address.
+func (r *Room) assignIP(preferred string) (string, error) {
+	if preferred != "" {
+		if ip := net.ParseIP(preferred); usableIP(r.network, ip) {
+			s := ip.To4().String()
+			if !r.usedIP[s] {
+				r.usedIP[s] = true
+				return s, nil
+			}
+		}
+	}
 	ones, bits := r.network.Mask.Size()
 	if bits != 32 {
 		return "", errors.New("signaling: only IPv4 subnets supported")

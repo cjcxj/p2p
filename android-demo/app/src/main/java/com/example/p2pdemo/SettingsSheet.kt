@@ -232,6 +232,13 @@ fun SettingsSheet(
                     onChange = { draft = draft.copy(deviceName = it) },
                 )
                 SettingField(
+                    label = "固定虚拟 IP（可选，如 10.9.0.10）",
+                    value = draft.fixedIp,
+                    placeholder = "留空则按加入顺序自动分配",
+                    isAddress = true,
+                    onChange = { draft = draft.copy(fixedIp = it.trim()) },
+                )
+                SettingField(
                     label = "房间密钥（可选）",
                     value = draft.token,
                     onChange = { draft = draft.copy(token = it.trim()) },

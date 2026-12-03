@@ -23,6 +23,8 @@ data class ConnConfig(
     val plaintext: Boolean = false,
     /** 房间里其他成员看到的名称；留空则使用手机型号。 */
     val deviceName: String = "",
+    /** 固定虚拟 IP（如 10.9.0.10）；留空按加入顺序自动分配。 */
+    val fixedIp: String = "",
 ) {
     val isValid: Boolean
         get() = serverAddr.isNotBlank() && room.isNotBlank()
@@ -35,6 +37,8 @@ data class ConnConfig(
         if (deviceID.isNotEmpty()) cfg.setDeviceID(deviceID)
         // 节点名称：房间里其他成员在节点列表里看到的名字。
         if (deviceName.isNotEmpty()) cfg.setName(deviceName)
+        // 固定虚拟 IP：服务器在地址空闲时优先分配它。
+        if (fixedIp.isNotEmpty()) cfg.setPreferredIP(fixedIp)
         // One server address carries signalling and the primary STUN endpoint.
         cfg.setSTUNAddr(serverAddr)
         // Observation points the user added by hand; the server may push more (see

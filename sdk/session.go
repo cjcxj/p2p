@@ -650,14 +650,15 @@ func (s *Session) run(room string) {
 	}
 	var sig *signaling.Client
 	var err error
+	hello := signaling.Hello{DeviceID: s.cfg.DeviceID, Name: s.cfg.Name, PreferredIP: s.cfg.PreferredIP}
 	if s.cfg.TLS {
 		tlsCfg := &tls.Config{
 			ServerName:         s.cfg.TLSServerName,
 			InsecureSkipVerify: s.cfg.TLSInsecureSkipVerify,
 		}
-		sig, err = signaling.DialTLS(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, tlsCfg, s.cfg.DeviceID, s.cfg.Name)
+		sig, err = signaling.DialTLSHello(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, tlsCfg, hello)
 	} else {
-		sig, err = signaling.Dial(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, s.cfg.DeviceID, s.cfg.Name)
+		sig, err = signaling.DialHello(s.cfg.ServerAddr, room, s.cfg.Token, sigAuth, hello)
 	}
 	if err != nil {
 		s.emit(EventError, "", []byte(err.Error()))

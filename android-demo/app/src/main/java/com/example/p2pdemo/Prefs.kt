@@ -26,6 +26,7 @@ object Prefs {
     private const val KEY_TARGET = "target_ip"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_DEVICE_NAME = "device_name"
+    private const val KEY_FIXED_IP = "fixed_ip"
     private const val KEY_PROFILES = "profiles_json"
 
     /**
@@ -69,6 +70,7 @@ object Prefs {
             debug = p.getBoolean(KEY_DEBUG, true),
             plaintext = p.getBoolean(KEY_PLAINTEXT, false),
             deviceName = p.getString(KEY_DEVICE_NAME, "").orEmpty().trim(),
+            fixedIp = p.getString(KEY_FIXED_IP, "").orEmpty().trim(),
         )
     }
 
@@ -88,6 +90,7 @@ object Prefs {
             .putBoolean(KEY_DEBUG, cfg.debug)
             .putBoolean(KEY_PLAINTEXT, cfg.plaintext)
             .putString(KEY_DEVICE_NAME, cfg.deviceName.trim())
+            .putString(KEY_FIXED_IP, cfg.fixedIp.trim())
             .apply()
     }
 

@@ -930,6 +930,11 @@
         <input class="input" id="set-name" placeholder="例如：客厅台式机（留空则只显示地址）" />
       </div>
 
+      <div class="field-row">
+        <label class="field-label">固定虚拟 IP（可选，如 10.9.0.10）</label>
+        <input class="input mono" id="set-fixed-ip" placeholder="留空则按加入顺序自动分配" />
+      </div>
+
       <div class="grid-3">
         <div class="field-row">
           <label class="field-label">房间令牌 Token (可选)</label>
@@ -1504,6 +1509,7 @@
     $("set-server").value = cfg.serverAddr || "";
     $("set-room").value = cfg.room || "";
     $("set-name").value = cfg.deviceName || "";
+    $("set-fixed-ip").value = cfg.fixedIp || "";
     $("set-token").value = cfg.token || "";
     $("set-user").value = cfg.authUser || "";
     $("set-secret").value = cfg.authSecret || "";
@@ -1530,6 +1536,7 @@
       serverAddr: $("set-server").value.trim(),
       room: $("set-room").value.trim(),
       deviceName: $("set-name").value.trim(),
+      fixedIp: $("set-fixed-ip").value.trim(),
       token: $("set-token").value.trim(),
       authUser: $("set-user").value.trim(),
       authSecret: $("set-secret").value.trim(),

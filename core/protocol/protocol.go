@@ -135,6 +135,10 @@ type Message struct {
 	// MsgHello and carried on to every member snapshot, so peers can show names
 	// instead of bare addresses. Optional; older clients simply omit it.
 	Name string `json:"name,omitempty"`
+	// PreferredIP asks the server for a specific virtual address. Honoured only
+	// when it lies inside the room subnet and is free; otherwise the server falls
+	// back to automatic allocation, so a stale or colliding value is harmless.
+	PreferredIP string `json:"preferred_ip,omitempty"`
 	// STUNServers is pushed by the server in MsgWelcome so one deployment can
 	// configure the observation points once instead of every client repeating them
 	// -- the multi-STUN sampling an egress-pool announcement depends on.

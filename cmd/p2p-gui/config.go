@@ -21,6 +21,9 @@ type ConnConfig struct {
 	DeviceID              string `json:"deviceId"`
 	// DeviceName is the human-readable label announced to other room members.
 	DeviceName            string `json:"deviceName"`
+	// FixedIP asks the server for a specific virtual address (e.g. 10.9.0.10).
+	// Honoured when it is free and inside the room subnet.
+	FixedIP               string `json:"fixedIp"`
 	AuthUser              string `json:"authUser"`
 	AuthSecret            string `json:"authSecret"`
 	STUNList              string `json:"stunList"`

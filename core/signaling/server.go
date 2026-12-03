@@ -254,7 +254,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	roomID := hello.Room
 	token := hello.Token
 
-	mem := &member{id: id, conn: conn, deviceID: hello.DeviceID, name: cleanName(hello.Name)}
+	mem := &member{id: id, conn: conn, deviceID: hello.DeviceID, name: cleanName(hello.Name), preferredIP: strings.TrimSpace(hello.PreferredIP)}
 
 	// One device is one member. A second connection carrying the same device id
 	// takes the slot back -- and with it the virtual address -- instead of adding

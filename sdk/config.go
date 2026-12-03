@@ -22,6 +22,10 @@ type Config struct {
 	// phone model). Display-only, announced in MsgHello and carried in every
 	// member snapshot. Empty means peers see just the address.
 	Name string
+	// PreferredIP asks the server for a fixed virtual address (e.g. 10.9.0.10).
+	// Honoured only when the address is a free host inside the room subnet;
+	// otherwise the server falls back to automatic allocation.
+	PreferredIP string
 
 	// AuthUser is an optional username for per-user server authentication.
 	AuthUser string

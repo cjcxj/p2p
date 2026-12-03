@@ -317,6 +317,7 @@ func toSDKConfig(cfg ConnConfig) *p2p.Config {
 	sc.Token = cfg.Token
 	sc.DeviceID = cfg.DeviceID
 	sc.Name = cfg.DeviceName
+	sc.PreferredIP = cfg.FixedIP
 	sc.AuthUser = cfg.AuthUser
 	sc.AuthSecret = cfg.AuthSecret
 	sc.STUNSecondaries = cfg.STUNList
