@@ -95,21 +95,26 @@ func TestPlanTargetsBlockSprayNoStep(t *testing.T) {
 			block = append(block, e)
 		}
 	}
-	if len(block) != 5 {
-		t.Fatalf("want 5 block endpoints, got %d", len(block))
+	// Two windows of PredictionSockets ports each: one centred below the
+	// advertised public port, one at the historical +offset base.
+	if len(block) != 10 {
+		t.Fatalf("want 10 block endpoints, got %d", len(block))
 	}
-	base := 40000 + defaultPeerPortOffset
-	for i, e := range block {
-		// The leg walks a window from the offset guess: N targets must cover N
-		// distinct ports, not one port N times.
-		if e.Addr.Port != base+i || e.Addr.IP.String() != "1.2.3.4" {
-			t.Fatalf("block endpoint %d aimed at %s, want 1.2.3.4:%d", i, e.Addr, base+i)
-		}
-		// Step 1 fix: a cone(easy)-side probe must come from socket 0, since the
-		// peer's plant mapping was aimed at socket-0's external; packets from
-		// other sockets get dropped by the symmetric peer.
-		if e.Socket != 0 {
-			t.Fatalf("block probe must use socket 0, got socket %d", e.Socket)
+	windows := []int{40000 - defaultPeerPortOffset, 40000 + defaultPeerPortOffset}
+	for w, base := range windows {
+		for i := 0; i < 5; i++ {
+			e := block[w*5+i]
+			// The leg walks a window from the offset guess: N targets must cover N
+			// distinct ports, not one port N times.
+			if e.Addr.Port != base+i || e.Addr.IP.String() != "1.2.3.4" {
+				t.Fatalf("block endpoint %d aimed at %s, want 1.2.3.4:%d", w*5+i, e.Addr, base+i)
+			}
+			// Step 1 fix: a cone(easy)-side probe must come from socket 0, since the
+			// peer's plant mapping was aimed at socket-0's external; packets from
+			// other sockets get dropped by the symmetric peer.
+			if e.Socket != 0 {
+				t.Fatalf("block probe must use socket 0, got socket %d", e.Socket)
+			}
 		}
 	}
 }
@@ -188,17 +193,22 @@ func TestPlanTargetsBlockFiresWhenLocalHard(t *testing.T) {
 	peer := peerInfo(stun.NatPortRestrictedCone, addr("1.2.3.4", 40000), 0)
 	my := NATInfo{Type: stun.NatSymmetric}
 	eps := planTargets(my, peer, cfg, 0)
-	block := 0
+	var block []Endpoint
 	for _, e := range eps {
 		if e.Kind == "block" {
-			if e.Addr.Port != 40000+defaultPeerPortOffset+block {
-				t.Fatalf("block aim %s, want port %d", e.Addr, 40000+defaultPeerPortOffset+block)
-			}
-			block++
+			block = append(block, e)
 		}
 	}
-	if block != 6 {
-		t.Fatalf("symmetric local side must plant 6 block endpoints, got %d", block)
+	if len(block) != 12 {
+		t.Fatalf("symmetric local side must plant 12 block endpoints (two windows), got %d", len(block))
+	}
+	windows := []int{40000 - defaultPeerPortOffset, 40000 + defaultPeerPortOffset}
+	for w, base := range windows {
+		for i := 0; i < 6; i++ {
+			if got := block[w*6+i].Addr.Port; got != base+i {
+				t.Fatalf("block aim %s, want port %d", block[w*6+i].Addr, base+i)
+			}
+		}
 	}
 }
 

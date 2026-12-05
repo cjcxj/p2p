@@ -502,19 +502,24 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 				if offset == 0 {
 					offset = defaultPeerPortOffset
 				}
-				port := peer.PublicAddr.Port + offset
-				if port >= 1 && port <= 65535 {
-					// The probes stay on socket 0 because that is the external the
-					// peer's plant mapping aimed at. But firing the SAME guess once per
-					// socket repeated one destination PredictionSockets times -- the
-					// first packet told us everything the rest did. Walk consecutive
-					// ports from the offset guess instead, so the same budget covers a
-					// window and the verbose log stops carrying N identical targets.
-					for k := 0; k < cfg.PredictionSockets; k++ {
-						p := port + k
-						if p < 1 || p > 65535 {
-							continue
-						}
+				// Two windows. The centred one covers the mapping a cone NAT
+				// picks for us, which in the field sat just below the advertised
+				// public port (peer public 60004, our sweep started at 60024 and
+				// missed it for 40 rounds). The offset window still covers peers
+				// whose pool sockets follow their announced base.
+				width := cfg.PredictionSockets
+				windows := [][2]int{
+					{peer.PublicAddr.Port - offset, peer.PublicAddr.Port - offset + width - 1},
+					{peer.PublicAddr.Port + offset, peer.PublicAddr.Port + offset + width - 1},
+				}
+				for _, w := range windows {
+					lo, hi := w[0], w[1]
+					if lo < 1 || hi > 65535 {
+						// A window that wraps is a broken offset, not a range worth
+						// clamping: sweep the other window only.
+						continue
+					}
+					for p := lo; p <= hi; p++ {
 						addr := &net.UDPAddr{IP: peer.PublicAddr.IP, Port: p}
 						eps = append(eps, Endpoint{Addr: addr, Kind: "block", Order: order, Socket: 0})
 						order++
