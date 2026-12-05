@@ -4,6 +4,7 @@ package punch
 
 import (
 	"errors"
+	"math/rand"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -602,6 +603,46 @@ func probeDeferred(ep Endpoint, round int) bool {
 // quota, so it waits until the cheap half has had its chance: escalating straight to
 // both, two seconds into a room where the two ends simply started a few seconds
 // apart, was spending the expensive budget before the cheap one had run.
+// probeBudget is the fraction of the blind birthday sweep still worth firing
+// at this point of an attempt. A wide sweep keeps asking the router/CGNAT for
+// new mappings for as long as it runs -- that is what users feel as "the
+// network got worse while it was punching". The first seconds stay at full
+// speed (the observed lucky-hit window), then the sweep thins out step by
+// step; aimed legs are never thinned, so a long attempt degrades gracefully
+// instead of saturating the link.
+func probeBudget(elapsed time.Duration) float64 {
+	switch {
+	case elapsed < 12*time.Second:
+		return 1
+	case elapsed < 30*time.Second:
+		return 0.5
+	case elapsed < 60*time.Second:
+		return 0.25
+	default:
+		return 0.125
+	}
+}
+
+// thinBirthdayLegs drops a random fraction of spray/plant endpoints. Every
+// other leg (lan/public/upnp/ipv6/predicted/block/pba/preserve) is kept: they
+// are single guesses with a reason behind them, not a search.
+func thinBirthdayLegs(eps []Endpoint, ratio float64) []Endpoint {
+	if ratio >= 1 {
+		return eps
+	}
+	out := make([]Endpoint, 0, len(eps))
+	for _, ep := range eps {
+		switch ep.Kind {
+		case "spray", "plant":
+			if rand.Float64() >= ratio {
+				continue
+			}
+		}
+		out = append(out, ep)
+	}
+	return out
+}
+
 func escalateStage(elapsed, window time.Duration) int {
 	switch {
 	case elapsed <= window:
@@ -779,6 +820,8 @@ func (p *Punch) probeLoop(id protocol.PeerID, stop <-chan struct{}) {
 			if wait > upgradeProbeInterval {
 				wait = upgradeProbeInterval
 			}
+		} else if !connected {
+			eps = thinBirthdayLegs(eps, probeBudget(time.Since(start)))
 		}
 		for _, ep := range eps {
 			if p.stopped() {
