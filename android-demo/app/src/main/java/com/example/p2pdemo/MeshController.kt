@@ -743,9 +743,24 @@ class MeshController(context: Context) {
         _messages.update { list -> (list + msg).takeLast(MAX_MESSAGES) }
     }
 
+    private val logFile by lazy {
+        java.io.File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "p2p-mesh.log")
+    }
+    private val logFileLock = Any()
+
     private fun log(kind: LogKind, text: String) {
         _logs.update { lines ->
             (lines + LogLine(System.currentTimeMillis(), kind, text)).takeLast(MAX_LOGS)
+        }
+        // 调试通道 1：logcat —— adb logcat -s P2PMesh（release 包也保留）。
+        android.util.Log.i("P2PMesh", "[${kind.name}] $text")
+        // 调试通道 2：文件 —— adb pull /sdcard/Android/data/com.example.p2pdemo/files/p2p-mesh.log
+        try {
+            synchronized(logFileLock) {
+                if (logFile.length() > 2L * 1024 * 1024) logFile.writeText("")
+                logFile.appendText("${System.currentTimeMillis()} [${kind.name}] $text\n")
+            }
+        } catch (_: Exception) {
         }
     }
 
