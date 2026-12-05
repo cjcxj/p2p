@@ -244,11 +244,14 @@ func (s *Session) CloseTUN() {
 	tf := s.tunFile
 	stop := s.tunWriteStop
 	ph := s.ph
+	proxy := s.streamProxy
 	s.tunnel = nil
 	s.tunnelName = ""
 	s.tunFile = nil
 	s.tunWriteCh = nil
 	s.tunWriteStop = nil
+	s.streamProxy = nil
+	s.wgNetstack = nil
 	// Forget which entry each peer had. A later attach builds a fresh device, and
 	// every peer has to be installed into that one.
 	for _, r := range s.peers {
@@ -256,6 +259,9 @@ func (s *Session) CloseTUN() {
 	}
 	s.mu.Unlock()
 
+	if proxy != nil {
+		proxy.Close()
+	}
 	if ph != nil {
 		ph.SetWireGuardSink(nil)
 	}

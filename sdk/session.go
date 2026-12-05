@@ -20,6 +20,8 @@ import (
 	"p2p/core/stun"
 	"p2p/core/tundev"
 	"p2p/wgengine"
+
+	wgnetstack "golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 var errBadIP = errors.New("p2p: invalid ip address")
@@ -80,6 +82,11 @@ type Session struct {
 	tunWriteMu   sync.Mutex
 	tunWriteCh   chan []byte
 	tunWriteStop chan struct{}
+
+	// No-VPN mode: the tunnel's device is a userspace gVisor stack and
+	// streamProxy feeds it from loopback listeners.
+	wgNetstack  *wgnetstack.Net
+	streamProxy *streamProxy
 
 	// tunMu serialises the tunnel's attach/detach and peer-install sequences.
 	// Without it a punching callback can install a peer into a device that is
@@ -589,6 +596,7 @@ func (s *Session) Disconnect() {
 		sig := s.sig
 		ph := s.ph
 		tun := s.tunnel
+		proxy := s.streamProxy
 		tf := s.tunFile
 		ch := s.tunWriteCh
 		stop := s.tunWriteStop
@@ -601,6 +609,8 @@ func (s *Session) Disconnect() {
 		s.tunWriteCh = nil
 		s.tunWriteStop = nil
 		s.extraConns = nil
+		s.streamProxy = nil
+		s.wgNetstack = nil
 		s.mu.Unlock()
 		if sig != nil {
 			// Say goodbye first. If the network is already gone the FIN never
@@ -612,7 +622,11 @@ func (s *Session) Disconnect() {
 			sig.Close()
 		}
 		// Stop the tunnel before the socket: its device would otherwise try to
-		// write WireGuard frames onto a closed conn.
+		// write WireGuard frames onto a closed conn. The proxy goes first so no
+		// dial is racing the device teardown.
+		if proxy != nil {
+			proxy.Close()
+		}
 		if tun != nil {
 			tun.Stop()
 		}

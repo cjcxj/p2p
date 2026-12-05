@@ -163,11 +163,6 @@ class MeshController(context: Context) {
      * 本机监听 Moonlight 的端口并转发到目标节点的虚拟 IP。
      */
     fun startStreamProxy(targetIp: String) {
-        val target = targetIp.trim()
-        if (target.isEmpty()) {
-            setError("先选择一个目标节点（对端虚拟 IP）")
-            return
-        }
         if (_state.value.tunnel != TunnelPhase.Off) {
             setError("串流代理与系统虚拟网卡互斥，请先关闭虚拟网卡")
             return
@@ -181,6 +176,32 @@ class MeshController(context: Context) {
                 if (session == null) {
                     val cfg = currentConfig()
                     if (!doConnect(cfg)) return@withLock
+                    snapshot()
+                }
+                var target = targetIp.trim()
+                if (target == _state.value.localIp) {
+                    // A stale saved target that happens to be our own address now.
+                    target = ""
+                }
+                if (target.isEmpty()) {
+                    // No explicit target: wait briefly for the room snapshot and
+                    // take the first other member -- the streaming host.
+                    var waited = 0
+                    while (target.isEmpty() && waited < 10_000) {
+                        snapshot()
+                        val me = _state.value.localIp
+                        target = _state.value.peers
+                            .firstOrNull { it.virtualIp.isNotEmpty() && it.virtualIp != me }
+                            ?.virtualIp.orEmpty()
+                        if (target.isEmpty()) {
+                            delay(500)
+                            waited += 500
+                        }
+                    }
+                }
+                if (target.isEmpty()) {
+                    setError("房间内还没有其他节点，无法选择串流目标")
+                    return@withLock
                 }
                 val s = session ?: return@withLock
                 try {
@@ -487,6 +508,9 @@ class MeshController(context: Context) {
                 peers = emptyList(),
                 tunnel = TunnelPhase.Off,
                 tunName = "",
+                streamProxyOn = false,
+                streamProxyTarget = "",
+                streamProxyAddrs = "",
             )
         }
         if (stopSessionSvc) {
@@ -648,6 +672,9 @@ class MeshController(context: Context) {
                                 tunnel = TunnelPhase.Off,
                                 tunName = "",
                                 peers = emptyList(),
+                                streamProxyOn = false,
+                                streamProxyTarget = "",
+                                streamProxyAddrs = "",
                             )
                         }
                         MeshSessionService.stop(appContext)
@@ -674,7 +701,9 @@ class MeshController(context: Context) {
                 snapshot()
                 MeshSessionService.updateStatus(appContext)
                 // 打洞成功后隧道必须就绪：若因 VPN 被撤销等原因还没挂上，这里按授权自动补开。
+                // 串流代理模式用的是用户态网卡，绝不能在这里再挂系统 TUN。
                 if (_state.value.tunnel == TunnelPhase.Off &&
+                    !_state.value.streamProxyOn &&
                     runCatching { VpnService.prepare(appContext) == null }.getOrDefault(false)
                 ) {
                     scope.launch { lifecycle.withLock { doSetTunnel(true) } }

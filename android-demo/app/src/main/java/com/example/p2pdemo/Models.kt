@@ -167,6 +167,9 @@ data class MeshUiState(
     val profiles: List<ConnProfile> = emptyList(),
     val targetIp: String = "",
     val test: TestRun = TestRun(),
+    val streamProxyOn: Boolean = false,
+    val streamProxyTarget: String = "",
+    val streamProxyAddrs: String = "",
 ) {
     val hasSession: Boolean
         get() = phase == SessionPhase.Connecting || phase == SessionPhase.Connected

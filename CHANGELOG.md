@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.35 (2026-12-05)
+无 VPN 串流模式（netstack）。`Session.AttachNetstack` 把 WireGuard 的设备换成 wireguard-go 自带的 `tun/netstack`（gVisor 用户态栈），`StartStreamProxy(targetIP)` 在 `127.0.0.1` 监听 Moonlight/Sunshine 的默认端口（TCP 47984/47989/48010，UDP 47998/47999/48000/48002）并逐个拨向对端虚拟 IP——手机端不走 VpnService、不占系统 VPN 槽，PC 端与 Sunshine 零改动。app「工具」页新增「Moonlight 串流（无 VPN）」卡片：点启动自动入房并选择房间内首个节点，过期目标（恰好等于本机虚拟 IP）自动回退重新选择；串流代理运行期间不再触发「打洞成功自动补开系统 TUN」。回归 `TestNetstackStreamProxyCarriesTCP/UDP`（双会话 + WG 隧道 + netstack 回显）与 `TestNetstackStreamProxyNeedsStack`。真机验证：手机开代理后，从 PC 经 adb forward 访问 `127.0.0.1:47989` 得到与直连 Sunshine 相同的 `200` 响应。
+
 ## v0.34 (2026-12-03)
 固定虚拟 IP：`MsgHello` 新增 `PreferredIP`，服务端在地址属于房间子网且空闲时优先分配，冲突/非法值自动回退按序分配（`Hub.assignIP`）。Windows 设置页与手机设置页新增「固定虚拟 IP」输入框，CLI 增加 `--vip`。单测覆盖优先/冲突/网络地址·广播地址·跨子网·垃圾值；真机账本验证：两台指定同一 `10.9.0.50` 时先到者拿到 .50、后到者回退 10.9.0.1，另一台 .51 命中。
 

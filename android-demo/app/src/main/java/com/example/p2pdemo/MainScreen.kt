@@ -694,6 +694,27 @@ private fun ToolsTab(state: MeshUiState, messages: List<PeerMessage>, controller
                 ) { Text("全房广播") }
             }
         }
+
+        SectionCard(title = "Moonlight 串流（无 VPN）") {
+            if (state.streamProxyOn) {
+                InfoRow("转发目标", state.streamProxyTarget)
+                InfoRow("本机监听", state.streamProxyAddrs.ifEmpty { "127.0.0.1" })
+                Hint("Moonlight 里添加主机 127.0.0.1 即可配对串流；这个模式不占用系统 VPN。")
+                OutlinedButton(
+                    onClick = { controller.stopStreamProxy() },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("停止串流代理") }
+            } else {
+                Hint("点启动会自动入房并选择房间内第一个节点作为串流主机；本机监听 Moonlight 端口转发过去，不需要开启系统 VPN（与虚拟网卡互斥）。")
+                FilledTonalButton(
+                    onClick = { controller.startStreamProxy(state.targetIp) },
+                    enabled = !state.busy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("启动串流代理") }
+            }
+        }
         Spacer(Modifier.height(6.dp))
     }
 }
