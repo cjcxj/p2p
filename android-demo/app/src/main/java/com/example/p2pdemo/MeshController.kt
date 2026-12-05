@@ -158,6 +158,59 @@ class MeshController(context: Context) {
         }
     }
 
+    /**
+     * 无 VPN 串流模式：不挂系统虚拟网卡，WireGuard 数据面跑在用户态栈里，
+     * 本机监听 Moonlight 的端口并转发到目标节点的虚拟 IP。
+     */
+    fun startStreamProxy(targetIp: String) {
+        val target = targetIp.trim()
+        if (target.isEmpty()) {
+            setError("先选择一个目标节点（对端虚拟 IP）")
+            return
+        }
+        if (_state.value.tunnel != TunnelPhase.Off) {
+            setError("串流代理与系统虚拟网卡互斥，请先关闭虚拟网卡")
+            return
+        }
+        if (_state.value.streamProxyOn) {
+            setError("串流代理已在运行，先停止再切换目标")
+            return
+        }
+        scope.launch {
+            lifecycle.withLock {
+                if (session == null) {
+                    val cfg = currentConfig()
+                    if (!doConnect(cfg)) return@withLock
+                }
+                val s = session ?: return@withLock
+                try {
+                    s.attachNetstack(VpnBridge.MTU.toLong())
+                    val addrs = s.startStreamProxy(target)
+                    updateState {
+                        copy(
+                            streamProxyOn = true,
+                            streamProxyTarget = target,
+                            streamProxyAddrs = addrs,
+                        )
+                    }
+                    log(LogKind.Info, "串流代理已就绪：$addrs → $target（Moonlight 主机填 127.0.0.1）")
+                } catch (e: Exception) {
+                    setError("串流代理启动失败：${e.message}")
+                }
+            }
+        }
+    }
+
+    fun stopStreamProxy() {
+        scope.launch {
+            lifecycle.withLock {
+                runCatching { session?.stopStreamProxy() }
+                updateState { copy(streamProxyOn = false, streamProxyTarget = "", streamProxyAddrs = "") }
+                log(LogKind.Info, "串流代理已停止")
+            }
+        }
+    }
+
     fun setWakeLockHeld(held: Boolean) {
         updateState { copy(wakeLockHeld = held) }
     }
@@ -642,6 +695,13 @@ class MeshController(context: Context) {
             P2p.EventError -> {
                 updateState { copy(error = e.data) }
                 log(LogKind.Error, e.data)
+            }
+
+            P2p.EventSignalingLost -> {
+                // 信令断了但打洞链路还活着：成员视图已经过期、服务器很快会踢人。
+                // 无人值守的手机也应当自愈——重建会话（对端会重新打洞）。
+                log(LogKind.Error, "信令连接已断开（直连链路保持），重建会话")
+                reconnect()
             }
 
             P2p.EventDebug -> log(LogKind.Punch, e.data)
