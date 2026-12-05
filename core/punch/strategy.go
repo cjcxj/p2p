@@ -1,6 +1,7 @@
 package punch
 
 import (
+	"encoding/binary"
 	"math/rand"
 	"net"
 	"sort"
@@ -43,7 +44,7 @@ const plantStaggerDiv = 8
 // Endpoint is one address the punch engine will probe.
 type Endpoint struct {
 	Addr   *net.UDPAddr
-	Kind   string // "lan","public","upnp","ipv6","predicted","block","plant","preserve","pba","spray"
+	Kind   string // "lan","public","preopen","upnp","ipv6","predicted","block","plant","preserve","pba","spray"
 	Order  int
 	Socket int // index into Punch.Conns; 0 = primary
 }
@@ -384,6 +385,40 @@ func planTargets(my NATInfo, peer NATInfo, cfg Config, round int) []Endpoint {
 		order++
 	}
 
+	// Pre-open our own NAT for the peer. A port-restricted cone only admits
+	// inbound traffic from an external IP we have sent to, and a carrier
+	// egress rotates inside its announced pool: the field case had a /27 with
+	// the peer actually exiting at .13 while only four sampled addresses were
+	// ever probed, so the peer's probes at our advertised port died at our
+	// NAT for rounds on end until the birthday spray happened to land. One
+	// packet per pool address on the peer's advertised port opens every
+	// candidate egress for ~32 packets -- the peer's own probing then walks
+	// straight in.
+	if peer.PublicAddr != nil {
+		seen := make(map[string]bool)
+		addPre := func(ip net.IP) {
+			if ip == nil {
+				return
+			}
+			key := ip.String()
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			eps = append(eps, Endpoint{Addr: &net.UDPAddr{IP: ip, Port: peer.PublicAddr.Port}, Kind: "preopen", Order: order, Socket: 0})
+			order++
+		}
+		if hosts := poolHosts(peer.PoolCIDR, 64); len(hosts) > 0 {
+			for _, ip := range hosts {
+				addPre(ip)
+			}
+		} else {
+			for _, ip := range peer.CandidateIPs() {
+				addPre(ip)
+			}
+		}
+	}
+
 	// A gateway-mapped address is the one peer-side target that needs no guess:
 	// the peer's router forwards it to the peer before the peer has sent us
 	// anything, so it is aimed at directly, ahead of the port bets.
@@ -656,6 +691,34 @@ func (t routeTier) String() string {
 // sockIdx -1 is the dual-stack socket, reserved for the IPv6 path.
 // endpointTier is the class of path a planned target represents, so a sweep can
 // tell which targets could still beat the route already in use.
+// poolHosts enumerates the host addresses of a small IPv4 pool, bounded by
+// limit. Nil when the pool is absent, IPv6, or too wide to enumerate (a /24+
+// is not an egress cluster worth one packet per address).
+func poolHosts(pool *net.IPNet, limit int) []net.IP {
+	if pool == nil {
+		return nil
+	}
+	ones, bits := pool.Mask.Size()
+	if bits != 32 || pool.IP.To4() == nil {
+		return nil
+	}
+	size := 1 << (32 - ones)
+	if size > limit {
+		return nil
+	}
+	base := binary.BigEndian.Uint32(pool.IP.To4())
+	out := make([]net.IP, 0, size)
+	for i := 0; i < size; i++ {
+		ip := make(net.IP, 4)
+		binary.BigEndian.PutUint32(ip, base+uint32(i))
+		out = append(out, ip)
+	}
+	return out
+}
+
+// poolHosts is used when planning; keep CandidateIPs as the fallback for peers
+// that never announced a pool.
+
 func endpointTier(kind string) routeTier {
 	switch kind {
 	case "lan":
